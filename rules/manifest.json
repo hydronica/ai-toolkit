@@ -1,0 +1,18 @@
+{
+  "org_rules": [
+    "agent-behavior.mdc"
+  ],
+  "stacks": {
+    "go": {
+      "detect": [
+        "go.mod",
+        "go.work"
+      ],
+      "rules": [
+        "go-standards.mdc",
+        "go-testing.mdc",
+        "go-project-structure.md"
+      ]
+    }
+  }
+}
