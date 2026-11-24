@@ -30,7 +30,7 @@ Filesystem and `gh` access are the only real boundaries. Declare a small interfa
 - `rules-source`, per-script install into `~/.cursor/ai-toolkit/` (preserve registry, manifest/state, `.env`)
 - `ensure_binaries` for `cuse` and `db-query` (local `make`/`go build` vs GitHub release download)
 - Legacy layout migration (symlinked `~/.cursor/ai-toolkit` → `scripts/`)
-- `install-manifest.json` writes via `SaveState` (includes `projects`; write-through registry)
+- `catalog.json` writes via `SaveState` (install fields + `projects`). Bash dual-run still writes `install-manifest.json`; run `scripts/migrate-to-catalog.sh` when Go needs existing bash state
 - Platform detect for release asset names (as `install.sh` today)
 
 Rule sync: subprocess `bash …/install-rules.sh --sync-all` until Phase 3.
