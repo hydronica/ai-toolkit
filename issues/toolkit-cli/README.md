@@ -33,10 +33,12 @@ The repo already has the module and package shape this plan builds on. Phases ad
 cmd/toolkit/
   go.mod              # dedicated module (mirrors cmd/cuse)
   main.go             # package main; subcommand dispatch + help text
-  catalog.go          # baked-in rule catalog + install-manifest/state helpers
+  catalog.go          # baked-in rule catalog + catalog.json state helpers
   catalog_test.go
   internal/
     install/          # exists (empty); Phase 2 lands here
+scripts/
+  migrate-to-catalog.sh  # one-shot: bash files → catalog.json (sources unchanged)
 ```
 
 Feature packages under `cmd/toolkit/internal/` are added when a phase needs them (`rules`, `gitreport`, `github`). Catalog/state lives in `package main` for now; extract later if another package must import it. Do not create kind-split packages (`types`, `errors`, `util`) or extra `main` packages.
@@ -56,7 +58,7 @@ These come from [`rules/go-standards.mdc`](../../rules/go-standards.mdc), [`rule
 2. **Reuse tokens `gh` already has.** Resolve in order: `GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, then the token stored by `gh` (env / `hosts.yml`). Do not invent a second login in v1. See [Phase 5](phase-05-github-api.md).
 3. **New command names.** Skills and commands call `toolkit pr`, `toolkit review`, `toolkit release`, `toolkit branch`, `toolkit rules`, not `pr_sum.sh`. During dual-run, old script paths still work.
 4. **Keep `cuse` and `db-query` separate.** Install still builds or downloads them. See [combining-binaries.md](combining-binaries.md); not scheduled.
-5. **Config: JSON files, not SQLite.** Bake the rule-stack catalog into `cmd/toolkit/catalog.go` (`DefaultManifest`). Keep `rules/manifest.json` / `manifest.sh` for bash dual-run until Phase 3. Extend `install-manifest.json` with a `projects` array (one user JSON file); write-through `projects.registry` until Phase 6. Files stay `cat`-able and hand-editable.
+5. **Config: JSON files, not SQLite.** Bake the rule-stack catalog into `cmd/toolkit/catalog.go` (`DefaultManifest`). Keep `rules/manifest.json` / `manifest.sh` for bash dual-run until Phase 3. Go state is `catalog.json` (install fields + `projects`). Bash keeps `install-manifest.json` + `projects.registry` until cutover; `scripts/migrate-to-catalog.sh` merges them into `catalog.json` without modifying the sources. Files stay `cat`-able and hand-editable.
 6. **CLI flags first.** Subcommands keep a small flag surface (`--link`/`--copy`, `--check`, `--force`, `--sync-rules`/`--no-sync-rules`). A user-prefs file (`toolkit.toml`) is **deferred**: it is not needed for parity with bash and would add a third config file. Revisit after Phase 2 if users ask for it.
 7. **Windows.** Keep the Git Bash / WSL curl `install.sh` stub. Also document `go install` for people who have Go. No MSI/native installer in this work.
 8. **Dual-run until verified.** Do not delete bash until Go matches. Then convert scripts to shims (`exec toolkit …`) or remove them and update commands/skills in the same change.
@@ -121,10 +123,10 @@ install.sh (after Phase 6):
 | Data | Today | Target |
 |------|--------|--------|
 | Rule stacks / detect files | `rules/manifest.sh` (sourced) | Baked into `DefaultManifest()` in `cmd/toolkit/catalog.go` (keep JSON/sh for bash until Phase 3) |
-| Install snapshot + projects | `install-manifest.json` + `projects.registry` | One `install-manifest.json` with a `projects` array (Go reads/writes; no `jq`); write-through registry until Phase 6 |
+| Install snapshot + projects | `install-manifest.json` + `projects.registry` | `catalog.json` (Go reads/writes; no `jq`). Bash keeps the two original files; migrate with `scripts/migrate-to-catalog.sh` |
 | Secrets / env | optional `.env` next to binaries | unchanged; do not put tokens in these files |
 
-JSON is the right store: one install snapshot and a short project list do not benefit from SQLite, and you can inspect or patch them without `sqlite3`. Dual-run keeps `projects.registry` until bash is gone.
+JSON is the right store: one install snapshot and a short project list do not benefit from SQLite, and you can inspect or patch them without `sqlite3`. Dual-run leaves bash on the original files; Go never write-throughs the registry.
 
 `rules/manifest.json` stays in git during dual-run so stack edits remain reviewable PRs alongside the baked-in Go catalog.
 
@@ -142,7 +144,7 @@ Verified against branch `go-toolkit`. Issue docs previously had acceptance check
 | Phase | Status | Notes |
 |-------|--------|-------|
 | 0 | **Done** | Stub CLI, dedicated module, CI + Make, [test-matrix.md](test-matrix.md) |
-| 1 | **Done** | `catalog.go` in `main`: baked-in `DefaultManifest`, extended `install-manifest.json` + registry write-through, trial tests |
+| 1 | **Done** | `catalog.go` in `main`: baked-in `DefaultManifest`, `catalog.json` Load/Save, `migrate-to-catalog.sh`, trial tests |
 | 2 | Not started | Subcommands return `Not implemented`; `cmd/toolkit/internal/install/` is empty |
 | 3–6 | Not started | — |
 
@@ -153,7 +155,7 @@ Verified against branch `go-toolkit`. Issue docs previously had acceptance check
 | Phase | Outcome | Docs | Status |
 |-------|---------|------|--------|
 | 0 | Test matrix, `cmd/toolkit` stub, module layout | [phase-00-baseline.md](phase-00-baseline.md), [test-matrix.md](test-matrix.md) | Done |
-| 1 | Baked-in catalog, extended `install-manifest.json` + registry write-through | [phase-01-cli-and-config.md](phase-01-cli-and-config.md) | Done |
+| 1 | Baked-in catalog, `catalog.json` state, bash migrate script | [phase-01-cli-and-config.md](phase-01-cli-and-config.md) | Done |
 | 2 | `toolkit install` / `check` / `uninstall` / `attribution` parity with bash (may still call `install-rules.sh` for sync) | [phase-02-install.md](phase-02-install.md) | Not started |
 | 3 | `toolkit rules` replaces `install-rules.sh` logic | [phase-03-rules.md](phase-03-rules.md) | Not started |
 | 4 | `review`, then `pr` / `release` / `branch` (GitHub still via `gh` if needed) | [phase-04-git-helpers.md](phase-04-git-helpers.md) | Not started |

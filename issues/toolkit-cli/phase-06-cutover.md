@@ -52,7 +52,7 @@ Shims exist so old command markdown and muscle memory do not break. Prefer updat
 - `README.md`, `CONTRIBUTING.md`, `commands/*.md`, `skills/**/SKILL.md`
 - Drop “install jq / gh for these scripts” except: optional `gh auth login` as a way to *create* the token `toolkit` reuses; creating PRs/releases may still use `gh` until Phase 5b.
 - Remove `manifest.sh` if JSON is sole catalog.
-- Stop write-through to `projects.registry` once bash is gone. Keep `install-manifest.json` (install fields + `projects`) as the canonical, hand-editable file.
+- Drop bash `install-manifest.json` / `projects.registry` once bash is gone. Keep `catalog.json` as the canonical, hand-editable file. Migration script can stay for one release then be removed.
 
 ### Canonical files (if tests are green)
 

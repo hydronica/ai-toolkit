@@ -1,6 +1,6 @@
 # Phase 3 — `toolkit rules` (`cmd/toolkit/internal/rules`)
 
-Port `scripts/install-rules.sh` onto `DefaultManifest()` and `State.Projects` (extended `install-manifest.json`) in a new `internal/rules` package.
+Port `scripts/install-rules.sh` onto `DefaultManifest` and `State.Projects` (`catalog.json`) in a new `internal/rules` package.
 
 ## Goal
 
@@ -34,7 +34,7 @@ Preserve:
 - `--filter auto` detection from `DefaultManifest()` stack `detect` files
 - Filters: `auto`, `all`, `org`, comma-separated stack names
 - Exit error when `auto` finds no stack and no org rules (today’s behavior)
-- Register into `install-manifest.json` `projects` + write-through `projects.registry`
+- Register into `catalog.json` `projects` (Go only). Bash dual-run still uses `projects.registry` until Phase 6
 
 ## Dual-run
 
@@ -74,6 +74,6 @@ Follow [`go-testing.mdc`](../../rules/go-testing.mdc):
 
 - `TestSelectFilter`: table rows for `auto` (Go project / empty), `all`, `org`, comma list.
 - `TestInstall`: link vs copy, dry-run output (golden).
-- `TestSync` / `TestPurge` / `TestUnregister`: registry in, registry out (golden `install-manifest.json` `projects` / write-through).
+- `TestSync` / `TestPurge` / `TestUnregister`: `State.Projects` in/out (golden `catalog.json`).
 
 Use `t.TempDir()` for project fixtures.
