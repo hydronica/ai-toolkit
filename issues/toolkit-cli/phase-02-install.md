@@ -1,10 +1,24 @@
-# Phase 2 — `toolkit install`
+# Phase 2 — `toolkit install` (`cmd/toolkit/internal/install`)
 
-Port `install.sh` / `uninstall.sh` core into Go. Rule *sync* may still exec `install-rules.sh` until Phase 3.
+Port the `install.sh` / `uninstall.sh` core into `internal/install`. Rule sync may still exec `install-rules.sh` until Phase 3.
 
 ## Goal
 
-`toolkit install` with the current flags produces the same `~/.cursor/` tree as `install.sh`. Online users can still curl `install.sh`, which may call the binary when present or keep doing the work in bash (dual-run).
+`toolkit install` with the current flags produces the same `~/.cursor/` tree as `install.sh`. Online users can still curl `install.sh`, which keeps doing the work in bash by default (dual-run).
+
+## Layout
+
+`cmd/toolkit/internal/install/` already exists (empty). Land the feature here. Start with one primary file; split by type only past ~600 lines.
+
+```text
+cmd/toolkit/internal/install/
+  install.go        # Plan, Run, legacy migration, asset link/copy
+  install_test.go   # TestPlan, TestInstallRun, TestUninstall — trial rows per scenario
+```
+
+Phase 1 catalog/state types live in `package main` (`catalog.go`) today. Prefer calling those helpers from `main` when wiring subcommands; if `internal/install` must own Load/Save, extract catalog into a shared package then — do not duplicate JSON structs.
+
+Filesystem and `gh` access are the only real boundaries. Declare a small interface **in `install` (the consumer)** only if a test needs to swap the filesystem; prefer a temp `HOME` (`t.TempDir()`) and real files over a fake FS.
 
 ## In scope
 
@@ -16,43 +30,55 @@ Port `install.sh` / `uninstall.sh` core into Go. Rule *sync* may still exec `ins
 - `rules-source`, per-script install into `~/.cursor/ai-toolkit/` (preserve registry, manifest/state, `.env`)
 - `ensure_binaries` for `cuse` and `db-query` (local `make`/`go build` vs GitHub release download)
 - Legacy layout migration (symlinked `~/.cursor/ai-toolkit` → `scripts/`)
-- `install-manifest.json` and `projects.json` writes from Phase 1
+- `install-manifest.json` writes via `SaveState` (includes `projects`; write-through registry)
 - Platform detect for release asset names (as `install.sh` today)
 
-Rule sync: subprocess `bash …/install-rules.sh --sync-all` unless Phase 3 is already done.
+Rule sync: subprocess `bash …/install-rules.sh --sync-all` until Phase 3.
 
 ## Dual-run
 
-- If `~/.cursor/ai-toolkit/toolkit` exists, `install.sh` **may** `exec` it for the same argv (feature-flag or “binary newer than X”). Until that is trusted, keep bash as default and add `./install.sh --use-go` or `AI_TOOLKIT_INSTALLER=go` for dogfooding.
-- Do not shrink `install.sh` to a stub yet (that is Phase 6).
+- Add `./install.sh --use-go` or `AI_TOOLKIT_INSTALLER=go` to exec `toolkit install` for the same argv. Default stays bash.
+- The binary is found on PATH, at `~/.cursor/ai-toolkit/toolkit`, or via `go -C cmd/toolkit run`.
+- Do not shrink `install.sh` to a stub yet (Phase 6).
 
 ## Out of scope
 
-- Native GitHub for attribution CLI/PR counts if that path uses `gh`/`jq` today — port JSON parsing to Go; HTTP can wait for Phase 5 if it needs a token.
+- Native GitHub for attribution CLI/PR counts — port JSON parsing to Go; HTTP waits for Phase 5 if it needs a token.
 - Windows installer rewrite; Git Bash remains the curl path.
 - Removing bash.
 
 ## Acceptance
 
-- [x] Fresh copy-mode and link-mode installs match bash on the test matrix (Phase 0) — covered by `TestInstallRun` (I1–I8) under `cmd/toolkit/internal/install`.
-- [x] `--check` skip/install/repair semantics match — `TestPlan` + dry-run path.
-- [x] `--force` reinstalls.
-- [x] Legacy symlink migration preserves registry, manifest, `.env`.
-- [x] Online install still downloads `cuse` / `db-query` release binaries when Go is not used to build them (I3 tarball path partial in unit tests; use `./install.sh --use-go` for dogfood).
-- [x] Attribution no longer requires `jq` (`CheckAttribution` uses `encoding/json`).
+Each row below is a **`trial` case** (golden `Expected` on the resulting tree or plan), not a separate test file.
 
-Dogfood: `./install.sh --use-go` or `AI_TOOLKIT_INSTALLER=go` execs `toolkit install` when the binary is on PATH or at `~/.cursor/ai-toolkit/toolkit` / `go -C cmd/toolkit run`.
+- [ ] Copy-mode and link-mode installs match bash for matrix rows I1–I2 (`TestInstallRun`).
+- [ ] Re-run unchanged → skip; `--check` reports skip (I4, I5) (`TestPlan`).
+- [ ] `--force` reinstalls (I6).
+- [ ] Repair missing binary entry (I8).
+- [ ] Legacy symlink migration preserves registry, manifest, `.env` (I7).
+- [ ] Online copy-mode install downloads `cuse` / `db-query` when not built locally (I3). Unit tests cover the tarball path with a local `httptest` server; a real release download is a manual check.
+- [ ] `toolkit attribution` / `CheckAttribution` uses `encoding/json`, not `jq` (R4).
+- [ ] `--use-go` / `AI_TOOLKIT_INSTALLER=go` dual-run path exists in `install.sh`.
+
+## Status (as of 2026-11-24)
+
+**Not started.**
+
+- `toolkit install|check|uninstall|attribution` return `Not implemented` in `main.go`
+- `cmd/toolkit/internal/install/` exists but contains no Go files
+- No `TestPlan` / `TestInstallRun`
+- `install.sh` has no `--use-go` / `AI_TOOLKIT_INSTALLER=go` path
+
+Depends on Phase 1 (`catalog.go` / `SaveState`).
 
 ## Test plan
 
-| Scenario | Expect |
-|----------|--------|
-| Curl / copy | Assets under `~/.cursor/`, state written |
-| Local `--link` | Symlinks to clone; `make cuse` updates linked binary |
-| Re-run unchanged | Skip (`check` shows skip) |
-| `--force` | Full reinstall |
-| Legacy layout | Migration |
-| `--no-sync-rules` / `--sync-rules` | Same as bash (still `install-rules.sh`) |
-| `toolkit uninstall` | Removes global paths; optional purge |
+Follow [`go-testing.mdc`](../../rules/go-testing.mdc):
 
-Prefer Go tests with temp `HOME` over more bash fixtures. Keep `scripts/test_install_layout.sh` until cutover; point it at shared expected paths.
+| Test | Cases (trial rows) |
+|------|---------------------|
+| `TestPlan` | skip, install, repair, `--force` (I4–I6, I8) |
+| `TestInstallRun` | copy and link layouts (I1–I2), legacy migration (I7) |
+| `TestUninstall` | global paths removed; `--purge-project-rules` (U1–U2) |
+
+Use `t.TempDir()` as `HOME`. Keep `scripts/test_install_layout.sh` until cutover; it stays a bash-side check.

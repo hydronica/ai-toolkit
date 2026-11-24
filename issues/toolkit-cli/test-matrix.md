@@ -5,6 +5,8 @@ Keep this list in sync with the [overview README](README.md) flags and command s
 
 Automated coverage today: [`scripts/test_install_layout.sh`](../../scripts/test_install_layout.sh) (legacy migration helpers). Prefer Go tests with a temp `HOME` as `toolkit install` lands (Phase 2).
 
+**Status (2026-11-24):** Matrix doc itself is Phase 0 Done. Go install/helper coverage for I*/R*/U*/H* is not landed yet (Phase 2+).
+
 ## Install modes
 
 | # | Scenario | How to run (bash today) | Expect |

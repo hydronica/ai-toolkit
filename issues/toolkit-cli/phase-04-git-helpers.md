@@ -1,10 +1,24 @@
-# Phase 4 — Git helper subcommands
+# Phase 4 — Git helper subcommands (`cmd/toolkit/internal/gitreport`)
 
-Port `review_sum`, `pr_sum`, `release_sum`, and `branch_sum` to `toolkit review|pr|release|branch`. GitHub calls may still go through `gh` in this phase.
+Port `review_sum`, `pr_sum`, `release_sum`, and `branch_sum` into `toolkit review|pr|release|branch`. GitHub calls may still go through `gh` in this phase.
 
 ## Goal
 
-Agents invoke `toolkit pr` (and the others), not `*_sum.sh`. Output sections stay the same so existing command/skill follow-ups keep working. `jq` is not required (`--json` is encoding/json).
+Agents invoke `toolkit pr` (and the others), not `*_sum.sh`. Output sections stay the same so existing command/skill follow-ups keep working. `jq` is not required (`--json` uses `encoding/json`).
+
+## Layout
+
+One package for the git-side logic, with one file per report only if a report grows past the line threshold. Start with:
+
+```text
+cmd/toolkit/internal/gitreport/
+  gitreport.go       # worktree root, fetch/prune, merge-base, fork vs origin
+  gitreport_test.go  # trial rows per report section
+```
+
+Each report's entrypoint (`Review`, `PR`, `Release`, `Branch`) is a single exported func that `main.go` calls. Keep `main.go` as dispatch only. Do not add a `reports/` tree of kind-split packages.
+
+`gh` access is a boundary. Define a minimal interface **in `gitreport`** (the consumer), e.g. `type ghRunner interface { Run(args ...string) ([]byte, error) }`, only when a test needs a fake; prefer a stub that skips GitHub sections when `gh` is absent.
 
 ## Command mapping
 
@@ -32,17 +46,25 @@ Flags stay equivalent (`--base`, `--no-fetch`, `--scope`, `--json`, `--pre-relea
 
 ## Dual-run
 
-Keep `scripts/*.sh` as the documented path in commands until a dedicated docs PR (Phase 6) or an early docs dual-list. Implementation can land first with shims so both paths work.
+Keep `scripts/*.sh` as the documented path in commands until Phase 6. Implementation can land first with shims so both paths work.
 
 ## Acceptance
 
-- [ ] `toolkit review` matches `review_sum.sh` on a fixture repo (section set + key facts).
-- [ ] `toolkit pr --no-fetch` runs without network when git data is local; `gh` still used only where the script would.
-- [ ] `toolkit branch --json` is valid JSON with the same keys as today (see `branch_sum.sh`).
+Each row is a **`trial` case** with golden output or key facts.
+
+- [ ] `toolkit review` section set and key facts match `review_sum.sh` on a fixture repo.
+- [ ] `toolkit pr --no-fetch` runs without network when git data is local; `gh` used only where the script would.
+- [ ] `toolkit branch --json` is valid JSON with the same keys as `branch_sum.sh`.
 - [ ] No `jq` on PATH required for JSON output.
+
+## Status (as of 2026-11-24)
+
+**Not started.** Helper subcommands are stubs (`Not implemented`). `cmd/toolkit/internal/gitreport/` does not exist yet.
 
 ## Test plan
 
+Follow [`go-testing.mdc`](../../rules/go-testing.mdc):
+
 - Fake git repos in `t.TempDir()` for merge-base, uncommitted scope, tags.
-- Golden files for section headers.
-- Do not hit real GitHub in unit tests; mock `gh` later or skip GitHub sections with `GH` stubbed off.
+- One `Test…` per report entrypoint; each section/fact is a `trial` row with golden `Expected`.
+- Do not hit real GitHub in unit tests. Skip GitHub sections when `gh` is stubbed off.

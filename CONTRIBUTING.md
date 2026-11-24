@@ -44,15 +44,15 @@ Behavior is controlled by `alwaysApply`, `description`, and `globs` as described
 - Write **`description`** like a precise product requirement: what situation triggers this rule.
 - Keep the rule body **under a few hundred lines**; split into multiple rules if it grows.
 
-### Adding a language stack (`rules/manifest.json`)
+### Adding a language stack
 
 When you add rules for a new language or toolchain:
 
 1. Add `.mdc` (and optional companion `.md`) files under `rules/`.
-2. Edit [`rules/manifest.json`](rules/manifest.json) (Go / `toolkit` source of truth):
-   - Add a key under `stacks` with `detect` (project markers, e.g. `go.mod`) and `rules` (filenames).
-   - Org-wide rules belong in `org_rules` only.
-3. Until Phase 3 of the toolkit CLI cutover, also update [`rules/manifest.sh`](rules/manifest.sh) to match (`STACK_NAMES`, `STACK_<name>_DETECT`, `STACK_<name>_RULES`, `ORG_RULES`). CI fails if JSON and bash disagree (`go -C cmd/toolkit test ./internal/config/...`).
+2. Update `DefaultManifest()` in [`cmd/toolkit/catalog.go`](cmd/toolkit/catalog.go) (toolkit source of truth):
+   - Add a key under `Stacks` with `Detect` (project markers, e.g. `go.mod`) and `Rules` (filenames).
+   - Org-wide rules belong in `OrgRules` only.
+3. Until Phase 3 of the toolkit CLI cutover, keep [`rules/manifest.json`](rules/manifest.json) and [`rules/manifest.sh`](rules/manifest.sh) in sync (`STACK_NAMES`, `STACK_<name>_DETECT`, `STACK_<name>_RULES`, `ORG_RULES`). CI fails if they disagree with `DefaultManifest()` (`go -C cmd/toolkit test .`).
 
 ### Example: file-scoped rule
 
