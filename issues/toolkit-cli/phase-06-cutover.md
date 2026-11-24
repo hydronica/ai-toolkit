@@ -6,6 +6,13 @@ Bash stops being the implementation. `install.sh` becomes a stub. Commands and s
 
 Verified dual-run is done. Users curl the same URL. Contributors can `go install`. Windows still uses Git Bash for the stub.
 
+## Layout changes
+
+- `install.sh` shrinks to a download/exec stub (no logic left).
+- `scripts/*.sh` CLIs become shims or are removed.
+- `rules/manifest.sh` is removed once `rules/manifest.json` is the sole catalog (and CONTRIBUTING is updated to drop the dual-maintain step).
+- `cmd/toolkit/` keeps its layout: `main.go` plus `internal/{config,install,rules,gitreport,github}`. No new packages are added for cutover.
+
 ## In scope
 
 ### `install.sh` stub
@@ -45,7 +52,7 @@ Shims exist so old command markdown and muscle memory do not break. Prefer updat
 - `README.md`, `CONTRIBUTING.md`, `commands/*.md`, `skills/**/SKILL.md`
 - Drop “install jq / gh for these scripts” except: optional `gh auth login` as a way to *create* the token `toolkit` reuses; creating PRs/releases may still use `gh` until Phase 5b.
 - Remove `manifest.sh` if JSON is sole catalog.
-- Stop write-through to `projects.registry` once bash is gone. Keep `install-manifest.json` and `projects.json` as the canonical, hand-editable files.
+- Stop write-through to `projects.registry` once bash is gone. Keep `install-manifest.json` (install fields + `projects`) as the canonical, hand-editable file.
 
 ### Canonical files (if tests are green)
 
@@ -53,7 +60,7 @@ JSON is canonical. `toolkit check` / `toolkit rules list` should remain enough t
 
 ## Out of scope
 
-- Combining `cuse` / `db-query`
+- Combining `cuse` / `db-query` ([combining-binaries.md](combining-binaries.md))
 - Native Windows installer
 - Mage
 
@@ -65,10 +72,14 @@ JSON is canonical. `toolkit check` / `toolkit rules list` should remain enough t
 - [ ] CI builds three binaries; tests cover `cmd/toolkit`.
 - [ ] Bash implementations are shims or removed; no duplicated logic.
 
+## Status (as of 2026-11-24)
+
+**Not started.** Depends on Phases 1–5 parity and dual-run confidence.
+
 ## Rollback
 
 Keep the last bash implementation on a git tag until one stable toolkit release is out. Dual-run flag can remain for a point release if needed.
 
 ## Test plan
 
-Full Phase 0 matrix against **only** the Go installer. Shim smoke tests: `pr_sum.sh --help` exits 0 and mentions or forwards to `toolkit pr`.
+Full Phase 0 matrix ([test-matrix.md](test-matrix.md)) against **only** the Go installer. Shim smoke tests: `pr_sum.sh --help` exits 0 and forwards to `toolkit pr`. Add those as cases in the existing shell test (`scripts/test_install_layout.sh`) or a `trial` row, not a new harness.
