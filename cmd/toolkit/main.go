@@ -22,7 +22,7 @@ Usage:
 Commands:
   install       Install global Cursor assets and binaries
   uninstall     Remove global toolkit install
-  check         Print install plan without changes (install --check)
+  check         Print install plan without changes
   attribution   Print CLI/IDE attribution status
   rules         Project rules (install|sync|list|purge|unregister)
   review        Local review summary (review_sum.sh)
@@ -38,8 +38,11 @@ Global:
 const installHelp = `toolkit install — install global Cursor assets and binaries
 
 Usage:
-  toolkit install [--link|--copy] [--check] [--force]
-                  [--sync-rules] [--no-sync-rules]
+  toolkit install
+
+Mode and install snapshot come from ~/.cursor/ai-toolkit/catalog.json
+(created by install.sh when missing). Local clones default to link mode;
+online installs use copy. Edit catalog.json "mode" to override.
 `
 
 const uninstallHelp = `toolkit uninstall — remove global toolkit install
@@ -137,33 +140,14 @@ func run(args []string) error {
 func runInstall(rest []string) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	link := fs.Bool("link", false, "link from local ai-toolkit source")
-	copyMode := fs.Bool("copy", false, "copy from local/online source")
-	check := fs.Bool("check", false, "print install plan and exit")
-	force := fs.Bool("force", false, "reinstall even when unchanged")
-	syncRules := fs.Bool("sync-rules", false, "force project rule sync")
-	noSyncRules := fs.Bool("no-sync-rules", false, "skip project rule sync")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, installHelp) }
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
-	mode := ""
-	switch {
-	case *link && *copyMode:
-		return fmt.Errorf("use only one of --link or --copy")
-	case *link:
-		mode = "link"
-	case *copyMode:
-		mode = "copy"
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	opts := install.Options{
-		Mode:        mode,
-		Force:       *force,
-		Check:       *check,
-		SyncRules:   *syncRules,
-		NoSyncRules: *noSyncRules,
-	}
-	return doInstall(opts)
+	return doInstall(false)
 }
 
 func runCheck(rest []string) error {
@@ -173,31 +157,31 @@ func runCheck(rest []string) error {
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
-	return doInstall(install.Options{Check: true})
+	return doInstall(true)
 }
 
-func doInstall(opts install.Options) error {
+func doInstall(checkOnly bool) error {
 	toolkitDir := DefaultToolkitDir()
 	state, err := LoadState(toolkitDir)
 	if err != nil {
 		return err
 	}
-	prior := install.Prior{
+	prior := install.Snapshot{
 		Version:  state.Version,
 		Commit:   state.Commit,
 		Source:   state.Source,
 		Mode:     state.Mode,
 		Binaries: state.Binaries,
 	}
-	plan, err := install.MakePlan(opts, prior)
+	plan, err := install.MakePlan(prior)
 	if err != nil {
 		return err
 	}
-	if opts.Check {
-		fmt.Print(install.FormatPlan(plan, plan.SourceRoot))
+	if checkOnly {
+		fmt.Print(install.FormatPlan(plan))
 		return nil
 	}
-	result, err := install.Run(opts, plan)
+	result, err := install.Run(plan)
 	if err != nil {
 		return err
 	}
@@ -218,7 +202,7 @@ func runUninstall(rest []string) error {
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
-	return install.RunUninstall(install.UninstallOptions{PurgeProjectRules: *purge})
+	return install.Uninstall(*purge)
 }
 
 func runAttribution(rest []string) error {
@@ -228,7 +212,7 @@ func runAttribution(rest []string) error {
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
-	return install.CheckAttribution(install.Options{})
+	return install.Attribution()
 }
 
 func runRules(rest []string) error {

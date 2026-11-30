@@ -27,8 +27,9 @@ type Stack struct {
 
 // State is the single user JSON file: install snapshot plus registered projects.
 // Path: ~/.cursor/ai-toolkit/catalog.json
-// Bash still uses install-manifest.json and projects.registry; migrate with
-// scripts/migrate-to-catalog.sh (does not modify those files).
+// Go reads and writes only this file. Bash still maintains install-manifest.json
+// and projects.registry; install.sh runs scripts/migrate-to-catalog.sh when
+// catalog.json is missing (sources unchanged).
 type State struct {
 	Version     string            `json:"version"`
 	Commit      string            `json:"commit"`
@@ -88,8 +89,8 @@ func LoadState(dir string) (State, error) {
 	}
 }
 
-// SaveState writes catalog.json (two-space indent). It does not touch
-// install-manifest.json or projects.registry.
+// SaveState writes catalog.json (two-space indent). It never reads or writes
+// install-manifest.json or projects.registry (bash / migrate-to-catalog.sh).
 func SaveState(dir string, state State) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("mkdir toolkit dir: %w", err)

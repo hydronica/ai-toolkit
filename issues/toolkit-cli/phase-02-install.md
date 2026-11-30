@@ -1,75 +1,77 @@
 # Phase 2 — `toolkit install` (`cmd/toolkit/internal/install`)
 
-Port the `install.sh` / `uninstall.sh` core into `internal/install`. Rule sync may still exec `install-rules.sh` until Phase 3.
+Port the `install.sh` / `uninstall.sh` core into `internal/install`. Rule sync is skipped with a warning until Phase 3.
 
 ## Goal
 
-`toolkit install` with the current flags produces the same `~/.cursor/` tree as `install.sh`. Online users can still curl `install.sh`, which keeps doing the work in bash by default (dual-run).
+`toolkit install` (flagless, catalog-driven) produces the same `~/.cursor/` tree as a typical bash install. Online users can still curl `install.sh`, which keeps doing the work in bash by default (dual-run). Mode comes from `catalog.json` (empty → link for local, copy online).
 
 ## Layout
 
-`cmd/toolkit/internal/install/` already exists (empty). Land the feature here. Start with one primary file; split by type only past ~600 lines.
-
 ```text
 cmd/toolkit/internal/install/
-  install.go        # Plan, Run, legacy migration, asset link/copy
-  install_test.go   # TestPlan, TestInstallRun, TestUninstall — trial rows per scenario
+  install.go        # MakePlan, Run, FormatPlan, Uninstall, legacy migration, assets
+  release.go        # GitHub release / codeload HTTP
+  attribution.go    # Attribution + gh check
+  install_test.go   # TestMakePlan, TestRun, TestUninstall, TestAttribution — trial rows
 ```
 
-Phase 1 catalog/state types live in `package main` (`catalog.go`) today. Prefer calling those helpers from `main` when wiring subcommands; if `internal/install` must own Load/Save, extract catalog into a shared package then — do not duplicate JSON structs.
+Phase 1 catalog/state types live in `package main` (`catalog.go`). `main` maps `State` ↔ `install.Snapshot`; Go never reads `install-manifest.json` / `projects.registry`.
 
-Filesystem and `gh` access are the only real boundaries. Declare a small interface **in `install` (the consumer)** only if a test needs to swap the filesystem; prefer a temp `HOME` (`t.TempDir()`) and real files over a fake FS.
+Prefer a temp `HOME` (`t.Setenv`) and real files over a fake FS. HTTP tests override unexported `gitHubAPIBase` / `codeLoadBase` (same package).
 
 ## In scope
 
-- `toolkit install` — `--link`, `--copy`, `--check`, `--force`, `--sync-rules`, `--no-sync-rules`
-- `toolkit check` — same as `--check`
-- `toolkit attribution` — same as `--check-attribution` (may still use `sqlite3` for IDE paths as `cuse` does; no `jq`)
-- `toolkit uninstall` — `--purge-project-rules`
+- `toolkit install` — **no flags**; mode from `catalog.json`
+- `toolkit check` — print plan (binary versions shown when binaries skip)
+- `toolkit attribution` — CLI/IDE status (`encoding/json`, no `jq`)
+- `toolkit uninstall` — `--purge-project-rules` only (Phase 2: warn, skip purge)
 - Asset link/copy for `commands`, `skills`, `agents`
 - `rules-source`, per-script install into `~/.cursor/ai-toolkit/` (preserve registry, manifest/state, `.env`)
-- `ensure_binaries` for `cuse` and `db-query` (local `make`/`go build` vs GitHub release download)
+- `ensure_binaries` for `cuse` and `db-query` (local `make` vs GitHub release download)
 - Legacy layout migration (symlinked `~/.cursor/ai-toolkit` → `scripts/`)
-- `catalog.json` writes via `SaveState` (install fields + `projects`). Bash dual-run still writes `install-manifest.json`; run `scripts/migrate-to-catalog.sh` when Go needs existing bash state
-- Platform detect for release asset names (as `install.sh` today)
+- `catalog.json` writes via `SaveState`
+- Platform detect for release asset names
 
-Rule sync: subprocess `bash …/install-rules.sh --sync-all` until Phase 3.
+Rule sync: skipped with warning until Phase 3 (`toolkit rules`).
 
 ## Dual-run
 
-- Add `./install.sh --use-go` or `AI_TOOLKIT_INSTALLER=go` to exec `toolkit install` for the same argv. Default stays bash.
-- The binary is found on PATH, at `~/.cursor/ai-toolkit/toolkit`, or via `go -C cmd/toolkit run`.
-- Do not shrink `install.sh` to a stub yet (Phase 6).
+- `./install.sh --use-go` or `AI_TOOLKIT_INSTALLER=go` execs `toolkit` (strips bash-only flags).
+- `install.sh` calls `ensure_catalog_json` (migrate when `catalog.json` missing) before bash work and before Go dual-run.
+- Binary found on PATH, at `~/.cursor/ai-toolkit/toolkit`, or via `go -C cmd/toolkit run`.
 
 ## Out of scope
 
 - Native GitHub for attribution CLI/PR counts — port JSON parsing to Go; HTTP waits for Phase 5 if it needs a token.
 - Windows installer rewrite; Git Bash remains the curl path.
 - Removing bash.
+- Writing `catalog.json` on every bash install (missing-only migration).
 
 ## Acceptance
 
 Each row below is a **`trial` case** (golden `Expected` on the resulting tree or plan), not a separate test file.
 
-- [x] Copy-mode and link-mode installs match bash for matrix rows I1–I2 (`TestInstallRun`).
-- [x] Re-run unchanged → skip; `--check` reports skip (I4, I5) (`TestPlan`).
-- [x] `--force` reinstalls (I6).
+- [x] Copy-mode and link-mode installs match bash for matrix rows I1–I2 (`TestRun`).
+- [x] Re-run unchanged → skip; `toolkit check` reports skip (I4, I5) (`TestMakePlan`).
+- [x] Catalog `mode` change (link→copy) repairs assets (replaces bash I6 `--force` for Go).
 - [x] Repair missing binary entry (I8).
 - [x] Legacy symlink migration preserves registry, manifest, `.env` (I7).
 - [x] Online copy-mode install downloads `cuse` / `db-query` when not built locally (I3). Unit tests cover the tarball path with a local `httptest` server; a real release download is a manual check.
-- [x] `toolkit attribution` / `CheckAttribution` uses `encoding/json`, not `jq` (R4).
-- [x] `--use-go` / `AI_TOOLKIT_INSTALLER=go` dual-run path exists in `install.sh`.
+- [x] `toolkit attribution` / `Attribution` uses `encoding/json`, not `jq` (R4).
+- [x] `--use-go` / `AI_TOOLKIT_INSTALLER=go` dual-run path exists in `install.sh` (flagless toolkit).
+- [x] `install.sh` creates `catalog.json` when missing via `migrate-to-catalog.sh`.
 
-## Status (as of 2026-11-24)
+## Status
 
-**Done** (rule sync skipped with warning until Phase 3; Go writes `catalog.json` only).
+**Done** (rule sync skipped with warning until Phase 3; Go writes `catalog.json` only; install is flagless / catalog-driven).
 
 Landed:
 
-- `cmd/toolkit/internal/install/` — Plan, Run, Uninstall, legacy migration, online HTTP, attribution
-- `TestPlan` / `TestInstallRun` / `TestUninstall` / `TestCheckAttribution` trial coverage
-- `main.go` wires `install|check|uninstall|attribution` via `LoadState` / `SaveState`
-- `install.sh` `--use-go` / `AI_TOOLKIT_INSTALLER=go` dual-run shim
+- `cmd/toolkit/internal/install/` — MakePlan, Run, Uninstall, legacy migration, online HTTP, Attribution
+- `TestMakePlan` / `TestRun` / `TestUninstall` / `TestAttribution` trial coverage
+- `main.go` wires subcommands via `LoadState` / `SaveState` + `Snapshot`
+- `install.sh` `--use-go` shim + `ensure_catalog_json`
 
 Depends on Phase 1 (`catalog.go` / `SaveState`).
 
@@ -79,8 +81,9 @@ Follow [`go-testing.mdc`](../../rules/go-testing.mdc):
 
 | Test | Cases (trial rows) |
 |------|---------------------|
-| `TestPlan` | skip, install, repair, `--force` (I4–I6, I8) |
-| `TestInstallRun` | copy and link layouts (I1–I2), legacy migration (I7) |
+| `TestMakePlan` | skip, install, repair, catalog mode change (I4–I5, I8) |
+| `TestRun` | copy and link layouts (I1–I2), legacy migration (I7), online httptest (I3) |
 | `TestUninstall` | global paths removed; `--purge-project-rules` (U1–U2) |
+| `TestAttribution` | R4 JSON / defaults |
 
-Use `t.TempDir()` as `HOME`. Keep `scripts/test_install_layout.sh` until cutover; it stays a bash-side check.
+Use `t.Setenv("HOME", …)` and `t.Chdir` into fixture repos. Keep `scripts/test_install_layout.sh` until cutover; it stays a bash-side check.

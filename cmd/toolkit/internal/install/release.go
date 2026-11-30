@@ -22,22 +22,20 @@ type releaseInfo struct {
 
 var cachedRelease *releaseInfo
 
-func resolveOnlineRelease(opts Options) (tag, commit string, err error) {
-	if cachedRelease != nil && opts.APIBase == "" {
+func resolveOnlineRelease() (tag, commit string, err error) {
+	if cachedRelease != nil {
 		return cachedRelease.Tag, cachedRelease.Commit, nil
 	}
-	info, err := fetchLatestRelease(opts)
+	info, err := fetchLatestRelease()
 	if err != nil {
 		return "", "", err
 	}
-	if opts.APIBase == "" {
-		cachedRelease = info
-	}
+	cachedRelease = info
 	return info.Tag, info.Commit, nil
 }
 
-func fetchLatestRelease(opts Options) (*releaseInfo, error) {
-	url := opts.apiBase() + "/repos/" + githubRepo + "/releases/latest"
+func fetchLatestRelease() (*releaseInfo, error) {
+	url := strings.TrimRight(gitHubAPIBase, "/") + "/repos/" + githubRepo + "/releases/latest"
 	body, err := httpGet(url)
 	if err != nil {
 		return nil, fmt.Errorf("fetch release info: %w", err)
@@ -55,7 +53,7 @@ func fetchLatestRelease(opts Options) (*releaseInfo, error) {
 	if rel.TagName == "" {
 		return nil, fmt.Errorf("failed to parse latest release tag")
 	}
-	sha, err := fetchCommitForRef(opts, rel.TagName)
+	sha, err := fetchCommitForRef(rel.TagName)
 	if err != nil {
 		return nil, err
 	}
@@ -66,8 +64,8 @@ func fetchLatestRelease(opts Options) (*releaseInfo, error) {
 	return &releaseInfo{Tag: rel.TagName, Commit: sha, Assets: assets}, nil
 }
 
-func fetchCommitForRef(opts Options, ref string) (string, error) {
-	url := opts.apiBase() + "/repos/" + githubRepo + "/commits/" + ref
+func fetchCommitForRef(ref string) (string, error) {
+	url := strings.TrimRight(gitHubAPIBase, "/") + "/repos/" + githubRepo + "/commits/" + ref
 	body, err := httpGet(url)
 	if err != nil {
 		return "", fmt.Errorf("resolve commit for ref %s: %w", ref, err)
@@ -93,7 +91,7 @@ func httpGet(url string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-func fetchRemoteSourceRoot(opts Options, commit string) (tmpdir, root string, err error) {
+func fetchRemoteSourceRoot(commit string) (tmpdir, root string, err error) {
 	if commit == "" {
 		return "", "", fmt.Errorf("remote fetch requires commit SHA")
 	}
@@ -102,7 +100,7 @@ func fetchRemoteSourceRoot(opts Options, commit string) (tmpdir, root string, er
 		return "", "", err
 	}
 	archive := filepath.Join(tmpdir, "repo.tar.gz")
-	url := fmt.Sprintf("%s/%s/tar.gz/%s", opts.codeLoadBase(), githubRepo, commit)
+	url := fmt.Sprintf("%s/%s/tar.gz/%s", strings.TrimRight(codeLoadBase, "/"), githubRepo, commit)
 	resp, err := http.Get(url)
 	if err != nil {
 		_ = os.RemoveAll(tmpdir)
@@ -185,23 +183,22 @@ func extractTarGz(archive, dest string) error {
 	}
 }
 
-func downloadReleaseBinary(opts Options, name, latestTag, platform string) error {
+func downloadReleaseBinary(name, latestTag, platform string) error {
 	versionNumber := strings.TrimPrefix(latestTag, "v")
 	assetName := name + "_" + versionNumber + "_" + platform
-	info, err := fetchLatestRelease(opts)
+	info, err := fetchLatestRelease()
 	if err != nil {
 		return err
 	}
 	url := info.Assets[assetName]
 	if url == "" {
-		// Asset URLs from release may be absolute; also try reconstructing for httptest tests.
-		url = opts.apiBase() + "/download/" + assetName
+		return fmt.Errorf("no release asset %s for platform %s", assetName, platform)
 	}
-	dest := filepath.Join(opts.binTarget(), name)
-	if err := os.MkdirAll(opts.binTarget(), 0o755); err != nil {
+	dest := filepath.Join(binTarget(), name)
+	if err := os.MkdirAll(binTarget(), 0o755); err != nil {
 		return err
 	}
-	fmt.Fprintf(opts.out(), "Downloading %s %s for %s...\n", name, latestTag, platform)
+	fmt.Fprintf(os.Stdout, "Downloading %s %s for %s...\n", name, latestTag, platform)
 	resp, err := http.Get(url)
 	if err != nil {
 		return fmt.Errorf("download %s: %w", name, err)
@@ -218,9 +215,6 @@ func downloadReleaseBinary(opts Options, name, latestTag, platform string) error
 	if _, err := io.Copy(f, resp.Body); err != nil {
 		return fmt.Errorf("download %s: %w", name, err)
 	}
-	fmt.Fprintf(opts.out(), "Installed %s %s to %s\n", name, latestTag, dest)
+	fmt.Fprintf(os.Stdout, "Installed %s %s to %s\n", name, latestTag, dest)
 	return nil
 }
-
-// ResetReleaseCache clears cached release info (tests).
-func ResetReleaseCache() { cachedRelease = nil }
