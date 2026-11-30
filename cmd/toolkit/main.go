@@ -1,11 +1,14 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"log"
 	"os"
 
 	goconfig "github.com/hydronica/go-config"
+
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/install"
 )
 
 // Set at link time: -ldflags "-X main.version=…"
@@ -129,23 +132,103 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("%v", subArgv)
 	}
-
 }
 
 func runInstall(rest []string) error {
-	return notImplemented
-}
-
-func runUninstall(rest []string) error {
-	return notImplemented
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	link := fs.Bool("link", false, "link from local ai-toolkit source")
+	copyMode := fs.Bool("copy", false, "copy from local/online source")
+	check := fs.Bool("check", false, "print install plan and exit")
+	force := fs.Bool("force", false, "reinstall even when unchanged")
+	syncRules := fs.Bool("sync-rules", false, "force project rule sync")
+	noSyncRules := fs.Bool("no-sync-rules", false, "skip project rule sync")
+	fs.Usage = func() { fmt.Fprint(os.Stderr, installHelp) }
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	mode := ""
+	switch {
+	case *link && *copyMode:
+		return fmt.Errorf("use only one of --link or --copy")
+	case *link:
+		mode = "link"
+	case *copyMode:
+		mode = "copy"
+	}
+	opts := install.Options{
+		Mode:        mode,
+		Force:       *force,
+		Check:       *check,
+		SyncRules:   *syncRules,
+		NoSyncRules: *noSyncRules,
+	}
+	return doInstall(opts)
 }
 
 func runCheck(rest []string) error {
-	return notImplemented
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() { fmt.Fprint(os.Stderr, checkHelp) }
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	return doInstall(install.Options{Check: true})
+}
+
+func doInstall(opts install.Options) error {
+	toolkitDir := DefaultToolkitDir()
+	state, err := LoadState(toolkitDir)
+	if err != nil {
+		return err
+	}
+	prior := install.Prior{
+		Version:  state.Version,
+		Commit:   state.Commit,
+		Source:   state.Source,
+		Mode:     state.Mode,
+		Binaries: state.Binaries,
+	}
+	plan, err := install.MakePlan(opts, prior)
+	if err != nil {
+		return err
+	}
+	if opts.Check {
+		fmt.Print(install.FormatPlan(plan, plan.SourceRoot))
+		return nil
+	}
+	result, err := install.Run(opts, plan)
+	if err != nil {
+		return err
+	}
+	state.Version = result.Version
+	state.Commit = result.Commit
+	state.Source = result.Source
+	state.Mode = result.Mode
+	state.InstalledAt = result.InstalledAt
+	state.Binaries = result.Binaries
+	return SaveState(toolkitDir, state)
+}
+
+func runUninstall(rest []string) error {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	purge := fs.Bool("purge-project-rules", false, "purge project rules before uninstall")
+	fs.Usage = func() { fmt.Fprint(os.Stderr, uninstallHelp) }
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	return install.RunUninstall(install.UninstallOptions{PurgeProjectRules: *purge})
 }
 
 func runAttribution(rest []string) error {
-	return notImplemented
+	fs := flag.NewFlagSet("attribution", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() { fmt.Fprint(os.Stderr, attributionHelp) }
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	return install.CheckAttribution(install.Options{})
 }
 
 func runRules(rest []string) error {

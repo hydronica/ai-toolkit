@@ -51,23 +51,25 @@ Rule sync: subprocess `bash …/install-rules.sh --sync-all` until Phase 3.
 
 Each row below is a **`trial` case** (golden `Expected` on the resulting tree or plan), not a separate test file.
 
-- [ ] Copy-mode and link-mode installs match bash for matrix rows I1–I2 (`TestInstallRun`).
-- [ ] Re-run unchanged → skip; `--check` reports skip (I4, I5) (`TestPlan`).
-- [ ] `--force` reinstalls (I6).
-- [ ] Repair missing binary entry (I8).
-- [ ] Legacy symlink migration preserves registry, manifest, `.env` (I7).
-- [ ] Online copy-mode install downloads `cuse` / `db-query` when not built locally (I3). Unit tests cover the tarball path with a local `httptest` server; a real release download is a manual check.
-- [ ] `toolkit attribution` / `CheckAttribution` uses `encoding/json`, not `jq` (R4).
-- [ ] `--use-go` / `AI_TOOLKIT_INSTALLER=go` dual-run path exists in `install.sh`.
+- [x] Copy-mode and link-mode installs match bash for matrix rows I1–I2 (`TestInstallRun`).
+- [x] Re-run unchanged → skip; `--check` reports skip (I4, I5) (`TestPlan`).
+- [x] `--force` reinstalls (I6).
+- [x] Repair missing binary entry (I8).
+- [x] Legacy symlink migration preserves registry, manifest, `.env` (I7).
+- [x] Online copy-mode install downloads `cuse` / `db-query` when not built locally (I3). Unit tests cover the tarball path with a local `httptest` server; a real release download is a manual check.
+- [x] `toolkit attribution` / `CheckAttribution` uses `encoding/json`, not `jq` (R4).
+- [x] `--use-go` / `AI_TOOLKIT_INSTALLER=go` dual-run path exists in `install.sh`.
 
 ## Status (as of 2026-11-24)
 
-**Not started.**
+**Done** (rule sync skipped with warning until Phase 3; Go writes `catalog.json` only).
 
-- `toolkit install|check|uninstall|attribution` return `Not implemented` in `main.go`
-- `cmd/toolkit/internal/install/` exists but contains no Go files
-- No `TestPlan` / `TestInstallRun`
-- `install.sh` has no `--use-go` / `AI_TOOLKIT_INSTALLER=go` path
+Landed:
+
+- `cmd/toolkit/internal/install/` — Plan, Run, Uninstall, legacy migration, online HTTP, attribution
+- `TestPlan` / `TestInstallRun` / `TestUninstall` / `TestCheckAttribution` trial coverage
+- `main.go` wires `install|check|uninstall|attribution` via `LoadState` / `SaveState`
+- `install.sh` `--use-go` / `AI_TOOLKIT_INSTALLER=go` dual-run shim
 
 Depends on Phase 1 (`catalog.go` / `SaveState`).
 

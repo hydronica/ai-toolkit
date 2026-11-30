@@ -50,6 +50,7 @@ When the choice is non-obvious, add a one-line comment explaining why discard is
 
 - Keep nesting shallow; deep `if`/`else` chains are hard to read and not idiomatic Go.
 - Prefer early returns and guard clauses: handle errors and edge cases first, then the happy path at minimal indentation.
+- Check errors and return immediately. Do not branch on error state with `switch { case err == nil: … }`; use a `switch` on the error only when several error classes need different handling.
 - When logic branches repeatedly, extract a helper or `switch` on a discriminant instead of stacking `else if`.
 
 #### For loops
@@ -144,6 +145,17 @@ Go has one loop keyword, `for`. Pick the form by what you iterate over:
 1. Values from a collection → `for … range`.
 2. Regular index or counter → `for init; cond; post`.
 3. Body-only increment or `for { … break }` counter → refactor to (2).
+
+### Function vs package-level var or const?
+
+1. Returns a static value that never changes per call → package-level `var`, or `const` for scalars and strings. Rebuilding it in a function allocates on every call.
+2. Computes from arguments or environment → function. A single-expression function that only names a value → inline it, or make it a `const`.
+3. A mutable package-level `var` is shared state. Keep it unexported, or document that callers must not mutate it.
+
+### Function vs method?
+
+1. Operates on or derives from a type's own data → method. The receiver names the subject, so the method name does not repeat the type name.
+2. Uses no receiver data and is not a constructor → plain function.
 
 ### New helper?
 

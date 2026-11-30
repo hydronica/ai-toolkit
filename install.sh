@@ -34,6 +34,7 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [--link|--copy] [--check] [--force]
                   [--sync-rules] [--no-sync-rules] [--check-attribution]
+                  [--use-go]
 
   --link               Link from local ai-toolkit source when available
   --copy               Copy from local/online source
@@ -42,6 +43,7 @@ Usage: install.sh [--link|--copy] [--check] [--force]
   --sync-rules         Sync registered project rules even when assets unchanged
   --no-sync-rules      Skip syncing registered project rules after install
   --check-attribution  Print CLI/IDE attribution status and exit (no install)
+  --use-go             Exec toolkit install (same as AI_TOOLKIT_INSTALLER=go)
   -h, --help           Show this help
 
 Installs to ${HOME}/.cursor/(commands|skills|agents)/ai-toolkit/
@@ -51,7 +53,69 @@ Syncs registered project rules when assets change — see scripts/install-rules.
 
 jq is recommended for install-manifest tracking and attribution checks; install succeeds
 without it but smart updates and attribution status may be unavailable.
+
+Dual-run: --use-go or AI_TOOLKIT_INSTALLER=go runs toolkit install instead of bash.
 EOF
+}
+
+# Resolve the toolkit binary for --use-go / AI_TOOLKIT_INSTALLER=go dual-run.
+# Order: PATH, ~/.cursor/ai-toolkit/toolkit, then go -C cmd/toolkit run .
+find_toolkit_for_go_install() {
+  local candidate script_dir repo_root
+  if command -v toolkit >/dev/null 2>&1; then
+    command -v toolkit
+    return 0
+  fi
+  candidate="${HOME}/.cursor/ai-toolkit/toolkit"
+  if [[ -x "${candidate}" ]]; then
+    echo "${candidate}"
+    return 0
+  fi
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  if [[ -f "${script_dir}/cmd/toolkit/go.mod" ]]; then
+    repo_root="${script_dir}"
+  elif [[ -f "${script_dir}/../cmd/toolkit/go.mod" ]]; then
+    repo_root="$(cd "${script_dir}/.." && pwd -P)"
+  else
+    return 1
+  fi
+  if command -v go >/dev/null 2>&1; then
+    echo "go -C ${repo_root}/cmd/toolkit run ."
+    return 0
+  fi
+  return 1
+}
+
+exec_toolkit_install() {
+  local toolkit_cmd
+  if ! toolkit_cmd="$(find_toolkit_for_go_install)"; then
+    die "toolkit binary not found (PATH, ~/.cursor/ai-toolkit/toolkit, or go -C cmd/toolkit run .)"
+  fi
+  # Drop --use-go; map check/attribution flags to dedicated subcommands so
+  # root go-config does not see unknown global flags when using `go run`.
+  local -a args=()
+  local subcommand="install"
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --use-go) ;;
+      --check-attribution) subcommand="attribution" ;;
+      --check)
+        if [[ "${subcommand}" == "install" ]]; then
+          subcommand="check"
+        else
+          args+=("${arg}")
+        fi
+        ;;
+      *) args+=("${arg}") ;;
+    esac
+  done
+  # `go run` needs -- so program flags are not eaten by the go tool.
+  if [[ "${toolkit_cmd}" == go\ -C\ * ]]; then
+    # shellcheck disable=SC2086
+    exec ${toolkit_cmd} -- "${subcommand}" ${args[@]+"${args[@]}"}
+  fi
+  exec "${toolkit_cmd}" "${subcommand}" ${args[@]+"${args[@]}"}
 }
 
 die() {
@@ -1015,6 +1079,11 @@ check_attribution() {
 main() {
   local requested_mode="" sync_rules="true" check_attribution_only="false"
   local check_only="false" force_install="false" force_sync_rules="false"
+  local use_go="false"
+  local -a original_args=("$@")
+  if [[ "${AI_TOOLKIT_INSTALLER:-}" == "go" ]]; then
+    use_go="true"
+  fi
   while (($# > 0)); do
     case "$1" in
       --link)
@@ -1038,6 +1107,9 @@ main() {
       --check-attribution)
         check_attribution_only="true"
         ;;
+      --use-go)
+        use_go="true"
+        ;;
       -h|--help)
         usage
         exit 0
@@ -1048,6 +1120,10 @@ main() {
     esac
     shift
   done
+
+  if [[ "${use_go}" == "true" ]]; then
+    exec_toolkit_install "${original_args[@]}"
+  fi
 
   if [[ "${check_attribution_only}" == "true" ]]; then
     check_attribution
