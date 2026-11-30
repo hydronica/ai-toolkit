@@ -28,30 +28,20 @@ var (
 	resourceTypes    = []string{"commands", "skills", "agents"}
 	managedBinaries  = []string{"cuse", "db-query"}
 	localBinaryPaths = []string{"cmd/cuse", "cmd/db-query", "Makefile"}
+
+	// Overridable in tests (same package) for httptest GitHub/codeload.
+	gitHubAPIBase = defaultAPIBase
+	codeLoadBase  = defaultCodeLoad
 )
 
-// Options configures install, check, uninstall, and attribution.
-type Options struct {
-	Home         string // empty = os.UserHomeDir / $HOME
-	SourceRoot   string // local clone; empty resolves from cwd
-	Mode         string // link|copy|"" (auto)
-	Force        bool
-	Check        bool
-	SyncRules    bool // force sync (Phase 2: warning only)
-	NoSyncRules  bool
-	APIBase      string // injectable GitHub API base (tests)
-	CodeLoadBase string // injectable codeload base (tests)
-	Stdout       io.Writer
-	Stderr       io.Writer
-}
-
-// Prior is the previously installed catalog state (from catalog.json).
-type Prior struct {
-	Version  string
-	Commit   string
-	Source   string
-	Mode     string
-	Binaries map[string]string
+// Snapshot is the install-relevant catalog.json fields (package main maps State).
+type Snapshot struct {
+	Version     string
+	Commit      string
+	Source      string
+	Mode        string
+	InstalledAt string
+	Binaries    map[string]string
 }
 
 // Plan is the computed install plan (mirrors PLAN_* in install.sh).
@@ -71,68 +61,26 @@ type Plan struct {
 	UsedFallback     bool
 }
 
-// Result is written into catalog.json by the caller (package main).
-type Result struct {
-	Version     string
-	Commit      string
-	Source      string
-	Mode        string
-	InstalledAt string
-	Binaries    map[string]string
-}
-
-func (o Options) home() string {
-	if o.Home != "" {
-		return o.Home
-	}
+func homeDir() string {
 	if h, err := os.UserHomeDir(); err == nil && h != "" {
 		return h
 	}
 	return os.Getenv("HOME")
 }
 
-func (o Options) cursorDir() string {
-	return filepath.Join(o.home(), ".cursor")
+func cursorDir() string {
+	return filepath.Join(homeDir(), ".cursor")
 }
 
-func (o Options) binTarget() string {
-	return filepath.Join(o.cursorDir(), repoName)
+func binTarget() string {
+	return filepath.Join(cursorDir(), repoName)
 }
 
-func (o Options) rulesTarget() string {
-	return filepath.Join(o.binTarget(), "rules-source")
+func rulesTarget() string {
+	return filepath.Join(binTarget(), "rules-source")
 }
 
-func (o Options) apiBase() string {
-	if o.APIBase != "" {
-		return strings.TrimRight(o.APIBase, "/")
-	}
-	return defaultAPIBase
-}
-
-func (o Options) codeLoadBase() string {
-	if o.CodeLoadBase != "" {
-		return strings.TrimRight(o.CodeLoadBase, "/")
-	}
-	return defaultCodeLoad
-}
-
-func (o Options) out() io.Writer {
-	if o.Stdout != nil {
-		return o.Stdout
-	}
-	return os.Stdout
-}
-
-func (o Options) errOut() io.Writer {
-	if o.Stderr != nil {
-		return o.Stderr
-	}
-	return os.Stderr
-}
-
-// DetectPlatform returns os_arch for release asset names (as install.sh).
-func DetectPlatform() (string, error) {
+func detectPlatform() (string, error) {
 	osName := runtime.GOOS
 	arch := runtime.GOARCH
 	switch arch {
@@ -148,19 +96,17 @@ func DetectPlatform() (string, error) {
 	return osName + "_" + arch, nil
 }
 
-// NormalizeVersion strips a leading "v".
-func NormalizeVersion(v string) string {
+func normalizeVersion(v string) string {
 	return strings.TrimPrefix(v, "v")
 }
 
-// VersionsMatch compares versions after normalizing a leading "v".
-func VersionsMatch(a, b string) bool {
-	na, nb := NormalizeVersion(a), NormalizeVersion(b)
+func versionsMatch(a, b string) bool {
+	na, nb := normalizeVersion(a), normalizeVersion(b)
 	return na != "" && na == nb
 }
 
-// ResolveLocalSourceRoot finds an ai-toolkit git toplevel from cwd, if any.
-func ResolveLocalSourceRoot(cwd string) (string, bool) {
+// resolveLocalSourceRoot finds an ai-toolkit git toplevel from cwd, if any.
+func resolveLocalSourceRoot(cwd string) (string, bool) {
 	if cwd == "" {
 		var err error
 		cwd, err = os.Getwd()
@@ -193,7 +139,7 @@ func validateSourceRoot(root string) error {
 	return nil
 }
 
-func sourceIdentity(root, kind string, opts Options) (commit, version string, err error) {
+func sourceIdentity(root, kind string) (commit, version string, err error) {
 	if kind == "local" {
 		if root == "" {
 			return "", "", fmt.Errorf("local install requires ai-toolkit source root")
@@ -209,7 +155,7 @@ func sourceIdentity(root, kind string, opts Options) (commit, version string, er
 		}
 		return commit, strings.TrimSpace(string(vout)), nil
 	}
-	tag, sha, err := resolveOnlineRelease(opts)
+	tag, sha, err := resolveOnlineRelease()
 	if err != nil {
 		return "", "", err
 	}
@@ -258,8 +204,8 @@ func binaryInstalledVersion(binTarget, name string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// MakePlan resolves source/mode and decides skip|install|repair for assets and binaries.
-func MakePlan(opts Options, prior Prior) (Plan, error) {
+// MakePlan resolves source/mode from the catalog Snapshot and cwd; decides skip|install|repair.
+func MakePlan(prior Snapshot) (Plan, error) {
 	var p Plan
 	p.InstalledCommit = prior.Commit
 	p.InstalledVersion = prior.Version
@@ -267,31 +213,23 @@ func MakePlan(opts Options, prior Prior) (Plan, error) {
 	p.InstalledSource = prior.Source
 
 	sourceKind := "online"
-	sourceRoot := opts.SourceRoot
-	if sourceRoot == "" {
-		if local, ok := ResolveLocalSourceRoot(""); ok {
-			if err := validateSourceRoot(local); err != nil {
-				return Plan{}, err
-			}
-			tag, releaseCommit, err := resolveOnlineRelease(opts)
-			_ = tag
-			if err == nil && localIsAtOrAhead(local, releaseCommit) {
-				sourceKind = "local"
-				sourceRoot = local
-			} else if err != nil {
-				// Offline or API failure: still prefer local when present.
-				sourceKind = "local"
-				sourceRoot = local
-			}
-		}
-	} else {
-		if err := validateSourceRoot(sourceRoot); err != nil {
+	sourceRoot := ""
+	if local, ok := resolveLocalSourceRoot(""); ok {
+		if err := validateSourceRoot(local); err != nil {
 			return Plan{}, err
 		}
-		sourceKind = "local"
+		_, releaseCommit, err := resolveOnlineRelease()
+		if err == nil && localIsAtOrAhead(local, releaseCommit) {
+			sourceKind = "local"
+			sourceRoot = local
+		} else if err != nil {
+			// Offline or API failure: still prefer local when present.
+			sourceKind = "local"
+			sourceRoot = local
+		}
 	}
 
-	mode := opts.Mode
+	mode := prior.Mode
 	if mode == "" {
 		if sourceKind == "local" {
 			mode = "link"
@@ -304,7 +242,7 @@ func MakePlan(opts Options, prior Prior) (Plan, error) {
 		p.UsedFallback = true
 	}
 
-	commit, version, err := sourceIdentity(sourceRoot, sourceKind, opts)
+	commit, version, err := sourceIdentity(sourceRoot, sourceKind)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -315,14 +253,12 @@ func MakePlan(opts Options, prior Prior) (Plan, error) {
 	p.SourceRoot = sourceRoot
 
 	switch {
-	case opts.Force:
-		p.AssetsAction = "install"
 	case prior.Commit == "":
 		p.AssetsAction = "install"
 	case prior.Commit != commit || prior.Mode != mode || prior.Source != sourceKind ||
 		(mode == "copy" && prior.Version != version):
 		p.AssetsAction = "install"
-	case assetsNeedRepair(opts, sourceRoot, mode):
+	case assetsNeedRepair(sourceRoot, mode):
 		if sourceRoot == "" {
 			p.AssetsAction = "install"
 		} else {
@@ -332,22 +268,13 @@ func MakePlan(opts Options, prior Prior) (Plan, error) {
 		p.AssetsAction = "skip"
 	}
 
-	if binariesNeedUpdate(opts, sourceKind, sourceRoot, mode, prior) {
+	if binariesNeedUpdate(sourceKind, sourceRoot, mode, prior) {
 		p.BinariesAction = "install"
 	} else {
 		p.BinariesAction = "skip"
 	}
 
-	switch {
-	case opts.NoSyncRules:
-		p.SyncRules = false
-	case opts.SyncRules:
-		p.SyncRules = true
-	case p.AssetsAction == "install" || p.AssetsAction == "repair":
-		p.SyncRules = true
-	default:
-		p.SyncRules = false
-	}
+	p.SyncRules = p.AssetsAction == "install" || p.AssetsAction == "repair"
 	return p, nil
 }
 
@@ -358,18 +285,15 @@ func localIsAtOrAhead(root, releaseCommit string) bool {
 	return exec.Command("git", "-C", root, "merge-base", "--is-ancestor", releaseCommit, "HEAD").Run() == nil
 }
 
-func binariesNeedUpdate(opts Options, kind, root, mode string, prior Prior) bool {
-	if opts.Force {
-		return true
-	}
-	binTarget := opts.binTarget()
+func binariesNeedUpdate(kind, root, mode string, prior Snapshot) bool {
+	target := binTarget()
 	if kind == "local" && commandExists("go") && fileExists(filepath.Join(root, "Makefile")) {
 		expected, err := localBinarySourceVersion(root)
 		if err != nil {
 			return true
 		}
 		for _, name := range managedBinaries {
-			path := filepath.Join(binTarget, name)
+			path := filepath.Join(target, name)
 			if !isExecutable(path) {
 				return true
 			}
@@ -379,36 +303,36 @@ func binariesNeedUpdate(opts Options, kind, root, mode string, prior Prior) bool
 					return true
 				}
 			}
-			if !VersionsMatch(binaryInstalledVersion(binTarget, name), expected) {
+			if !versionsMatch(binaryInstalledVersion(target, name), expected) {
 				return true
 			}
 		}
-		if v := prior.Binaries["cuse"]; v != "" && !VersionsMatch(v, expected) {
+		if v := prior.Binaries["cuse"]; v != "" && !versionsMatch(v, expected) {
 			return true
 		}
 		return false
 	}
-	tag, _, err := resolveOnlineRelease(opts)
+	tag, _, err := resolveOnlineRelease()
 	if err != nil {
 		return true
 	}
 	for _, name := range managedBinaries {
-		if !isExecutable(filepath.Join(binTarget, name)) {
+		if !isExecutable(filepath.Join(target, name)) {
 			return true
 		}
-		if !VersionsMatch(binaryInstalledVersion(binTarget, name), tag) {
+		if !versionsMatch(binaryInstalledVersion(target, name), tag) {
 			return true
 		}
 	}
 	return false
 }
 
-func assetsNeedRepair(opts Options, sourceRoot, mode string) bool {
-	if isSymlink(opts.binTarget()) {
+func assetsNeedRepair(sourceRoot, mode string) bool {
+	if isSymlink(binTarget()) {
 		return true
 	}
 	for _, resource := range resourceTypes {
-		target := filepath.Join(opts.cursorDir(), resource, repoName)
+		target := filepath.Join(cursorDir(), resource, repoName)
 		if mode == "link" {
 			if !linkTargetMatches(target, filepath.Join(sourceRoot, resource)) {
 				return true
@@ -418,15 +342,15 @@ func assetsNeedRepair(opts Options, sourceRoot, mode string) bool {
 		}
 	}
 	if mode == "link" {
-		if !linkTargetMatches(opts.rulesTarget(), filepath.Join(sourceRoot, rulesDir)) {
+		if !linkTargetMatches(rulesTarget(), filepath.Join(sourceRoot, rulesDir)) {
 			return true
 		}
-	} else if !copyTargetPresent(opts.rulesTarget()) {
+	} else if !copyTargetPresent(rulesTarget()) {
 		return true
 	}
 	if mode == "link" && sourceRoot != "" {
 		for _, name := range managedBinaries {
-			dest := filepath.Join(opts.binTarget(), name)
+			dest := filepath.Join(binTarget(), name)
 			src := filepath.Join(sourceRoot, binSourceDir, name)
 			if !linkTargetMatches(dest, src) {
 				return true
@@ -440,34 +364,34 @@ func assetsNeedRepair(opts Options, sourceRoot, mode string) bool {
 		}
 		for _, e := range entries {
 			entry := filepath.Join(sourceRoot, binSourceDir, e.Name())
-			if managedScriptEntryNeedsRepair(opts, sourceRoot, mode, entry) {
+			if managedScriptEntryNeedsRepair(mode, entry) {
 				return true
 			}
 		}
-	} else if mode == "copy" && !fileExists(filepath.Join(opts.binTarget(), "install-rules.sh")) {
+	} else if mode == "copy" && !fileExists(filepath.Join(binTarget(), "install-rules.sh")) {
 		return true
 	}
 	return false
 }
 
-func managedScriptEntryNeedsRepair(opts Options, sourceRoot, mode, entry string) bool {
+func managedScriptEntryNeedsRepair(mode, entry string) bool {
 	base := filepath.Base(entry)
 	switch base {
 	case "cuse", "db-query":
 		return false
 	}
-	if base == ".env" && fileExists(filepath.Join(opts.binTarget(), ".env")) {
+	if base == ".env" && fileExists(filepath.Join(binTarget(), ".env")) {
 		return false
 	}
-	dest := filepath.Join(opts.binTarget(), base)
+	dest := filepath.Join(binTarget(), base)
 	if mode == "link" {
 		return !linkTargetMatches(dest, entry)
 	}
 	return !copyTargetPresent(dest)
 }
 
-// FormatPlan prints the install plan text (install.sh --check).
-func FormatPlan(p Plan, sourceRoot string) string {
+// FormatPlan prints the install plan text (install.sh --check / toolkit check).
+func FormatPlan(p Plan) string {
 	var b strings.Builder
 	b.WriteString("ai-toolkit install plan\n")
 	if p.InstalledCommit != "" {
@@ -506,10 +430,17 @@ func FormatPlan(p Plan, sourceRoot string) string {
 	}
 	switch p.BinariesAction {
 	case "skip":
-		// versions filled by caller context if needed; keep stable for tests
-		b.WriteString("  Binaries:   skip\n")
+		cuseVer := binaryInstalledVersion(binTarget(), "cuse")
+		dbVer := binaryInstalledVersion(binTarget(), "db-query")
+		if cuseVer == "" {
+			cuseVer = "missing"
+		}
+		if dbVer == "" {
+			dbVer = "missing"
+		}
+		fmt.Fprintf(&b, "  Binaries:   skip (cuse %s, db-query %s)\n", cuseVer, dbVer)
 	case "install":
-		if p.SourceKind == "local" && commandExists("go") && fileExists(filepath.Join(sourceRoot, "Makefile")) {
+		if p.SourceKind == "local" && commandExists("go") && fileExists(filepath.Join(p.SourceRoot, "Makefile")) {
 			if p.Mode == "link" {
 				b.WriteString("  Binaries:   link from local source (make cuse updates in place)\n")
 			} else {
@@ -524,13 +455,13 @@ func FormatPlan(p Plan, sourceRoot string) string {
 	if p.SyncRules {
 		b.WriteString("  Rule sync:  run\n")
 	} else {
-		b.WriteString("  Rule sync:  skip (unchanged; use --sync-rules to force)\n")
+		b.WriteString("  Rule sync:  skip (unchanged)\n")
 	}
 	return b.String()
 }
 
-// Run executes the plan: assets, binaries, catalog result. Rule sync is skipped (Phase 2).
-func Run(opts Options, p Plan) (Result, error) {
+// Run executes the plan: assets, binaries, catalog snapshot. Rule sync is skipped (Phase 2).
+func Run(p Plan) (Snapshot, error) {
 	sourceRoot := p.SourceRoot
 	var tempRoot string
 	defer func() {
@@ -540,35 +471,35 @@ func Run(opts Options, p Plan) (Result, error) {
 	}()
 
 	if p.AssetsAction != "skip" && p.SourceKind == "online" && sourceRoot == "" {
-		tmp, root, err := fetchRemoteSourceRoot(opts, p.SourceCommit)
+		tmp, root, err := fetchRemoteSourceRoot(p.SourceCommit)
 		if err != nil {
-			return Result{}, err
+			return Snapshot{}, err
 		}
 		tempRoot = tmp
 		sourceRoot = root
 		if err := validateSourceRoot(sourceRoot); err != nil {
-			return Result{}, err
+			return Snapshot{}, err
 		}
 	}
 	if p.AssetsAction != "skip" && sourceRoot == "" {
-		return Result{}, fmt.Errorf("asset install requires source root")
+		return Snapshot{}, fmt.Errorf("asset install requires source root")
 	}
 
-	if err := installAssets(opts, sourceRoot, p.Mode, p.AssetsAction); err != nil {
-		return Result{}, err
+	if err := installAssets(sourceRoot, p.Mode, p.AssetsAction); err != nil {
+		return Snapshot{}, err
 	}
 
 	if p.BinariesAction == "install" {
 		root := sourceRoot
 		if root == "" && p.SourceKind == "online" {
-			root = opts.binTarget()
+			root = binTarget()
 		}
-		if err := ensureBinaries(opts, p.SourceKind, root, p.Mode); err != nil {
-			return Result{}, err
+		if err := ensureBinaries(p.SourceKind, root, p.Mode); err != nil {
+			return Snapshot{}, err
 		}
 	}
 
-	res := Result{
+	res := Snapshot{
 		Version:     p.SourceVersion,
 		Commit:      p.SourceCommit,
 		Source:      p.SourceKind,
@@ -577,57 +508,58 @@ func Run(opts Options, p Plan) (Result, error) {
 		Binaries:    map[string]string{},
 	}
 	for _, name := range managedBinaries {
-		if v := binaryInstalledVersion(opts.binTarget(), name); v != "" {
+		if v := binaryInstalledVersion(binTarget(), name); v != "" {
 			res.Binaries[name] = v
 		}
 	}
 
 	if p.AssetsAction == "skip" && p.BinariesAction == "skip" {
-		fmt.Fprintf(opts.out(), "ai-toolkit is up to date (%s).\n", p.SourceVersion)
+		fmt.Fprintf(os.Stdout, "ai-toolkit is up to date (%s).\n", p.SourceVersion)
 	} else if p.UsedFallback {
-		fmt.Fprintf(opts.out(), "Installed to %s/{commands,skills,agents}/%s using copy from online (fallback from --link).\n",
-			opts.cursorDir(), repoName)
+		fmt.Fprintf(os.Stdout, "Installed to %s/{commands,skills,agents}/%s using copy from online (fallback from link mode).\n",
+			cursorDir(), repoName)
 	} else {
-		fmt.Fprintf(opts.out(), "Installed to %s/{commands,skills,agents}/%s using %s from %s.\n",
-			opts.cursorDir(), repoName, p.Mode, p.SourceKind)
+		fmt.Fprintf(os.Stdout, "Installed to %s/{commands,skills,agents}/%s using %s from %s.\n",
+			cursorDir(), repoName, p.Mode, p.SourceKind)
 	}
 	if p.AssetsAction != "skip" {
-		fmt.Fprintf(opts.out(), "Installed bin directory at %s (from %s/).\n", opts.binTarget(), binSourceDir)
-		fmt.Fprintf(opts.out(), "Installed rules source at %s (from %s/).\n", opts.rulesTarget(), rulesDir)
+		fmt.Fprintf(os.Stdout, "Installed bin directory at %s (from %s/).\n", binTarget(), binSourceDir)
+		fmt.Fprintf(os.Stdout, "Installed rules source at %s (from %s/).\n", rulesTarget(), rulesDir)
 	}
 
 	if p.SyncRules {
-		fmt.Fprintln(opts.errOut(), "Warning: rule sync skipped until Phase 3 (toolkit rules); use scripts/install-rules.sh --sync-all.")
+		fmt.Fprintln(os.Stderr, "Warning: rule sync skipped until Phase 3 (toolkit rules); use scripts/install-rules.sh --sync-all.")
 	}
-	fmt.Fprintf(opts.out(), "\nTo run the bundled scripts from anywhere, add this to your shell config (e.g. ~/.zshrc or ~/.bashrc):\n")
-	fmt.Fprintf(opts.out(), "  export PATH=\"${HOME}/.cursor/%s:${PATH}\"\n\n", repoName)
-	_ = CheckAttribution(opts)
-	checkGH(opts)
+	fmt.Fprintf(os.Stdout, "\nTo run the bundled scripts from anywhere, add this to your shell config (e.g. ~/.zshrc or ~/.bashrc):\n")
+	fmt.Fprintf(os.Stdout, "  export PATH=\"${HOME}/.cursor/%s:${PATH}\"\n\n", repoName)
+	// Attribution is best-effort after install (matches bash); ignore read errors.
+	_ = Attribution()
+	checkGH()
 	return res, nil
 }
 
-func installAssets(opts Options, sourceRoot, mode, action string) error {
+func installAssets(sourceRoot, mode, action string) error {
 	switch action {
 	case "skip":
-		fmt.Fprintln(opts.out(), "Assets unchanged; skipping reinstall.")
+		fmt.Fprintln(os.Stdout, "Assets unchanged; skipping reinstall.")
 		return nil
 	case "repair":
-		fmt.Fprintf(opts.out(), "Repairing missing or broken %s-mode assets...\n", mode)
-		return repairAssets(opts, sourceRoot, mode)
+		fmt.Fprintf(os.Stdout, "Repairing missing or broken %s-mode assets...\n", mode)
+		return repairAssets(sourceRoot, mode)
 	}
 	for _, resource := range resourceTypes {
-		if err := installResource(opts, resource, sourceRoot, mode); err != nil {
+		if err := installResource(resource, sourceRoot, mode); err != nil {
 			return err
 		}
 	}
-	if err := installBin(opts, sourceRoot, mode); err != nil {
+	if err := installBin(sourceRoot, mode); err != nil {
 		return err
 	}
-	return installRulesSource(opts, sourceRoot, mode)
+	return installRulesSource(sourceRoot, mode)
 }
 
-func installResource(opts Options, resource, sourceRoot, mode string) error {
-	target := filepath.Join(opts.cursorDir(), resource, repoName)
+func installResource(resource, sourceRoot, mode string) error {
+	target := filepath.Join(cursorDir(), resource, repoName)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", filepath.Dir(target), err)
 	}
@@ -639,8 +571,8 @@ func installResource(opts Options, resource, sourceRoot, mode string) error {
 	return copyPath(src, target)
 }
 
-func installRulesSource(opts Options, sourceRoot, mode string) error {
-	target := opts.rulesTarget()
+func installRulesSource(sourceRoot, mode string) error {
+	target := rulesTarget()
 	_ = os.RemoveAll(target)
 	src := filepath.Join(sourceRoot, rulesDir)
 	if mode == "link" {
@@ -649,12 +581,12 @@ func installRulesSource(opts Options, sourceRoot, mode string) error {
 	return copyPath(src, target)
 }
 
-func installBin(opts Options, sourceRoot, mode string) error {
-	if err := migrateLegacyBinTarget(opts); err != nil {
+func installBin(sourceRoot, mode string) error {
+	if err := migrateLegacyBinTarget(); err != nil {
 		return err
 	}
-	binTarget := opts.binTarget()
-	if err := os.MkdirAll(binTarget, 0o755); err != nil {
+	target := binTarget()
+	if err := os.MkdirAll(target, 0o755); err != nil {
 		return fmt.Errorf("mkdir bin target: %w", err)
 	}
 	srcDir := filepath.Join(sourceRoot, binSourceDir)
@@ -669,11 +601,11 @@ func installBin(opts Options, sourceRoot, mode string) error {
 		case "cuse", "db-query", "projects.registry", "install-manifest.json", "rules-source":
 			continue
 		}
-		if base == ".env" && fileExists(filepath.Join(binTarget, ".env")) {
+		if base == ".env" && fileExists(filepath.Join(target, ".env")) {
 			continue
 		}
 		sourceNames = append(sourceNames, base)
-		dest := filepath.Join(binTarget, base)
+		dest := filepath.Join(target, base)
 		_ = os.RemoveAll(dest)
 		src := filepath.Join(srcDir, base)
 		if mode == "link" {
@@ -696,7 +628,7 @@ func installBin(opts Options, sourceRoot, mode string) error {
 		}
 	}
 	// Remove stale managed entries not in source.
-	destEntries, err := os.ReadDir(binTarget)
+	destEntries, err := os.ReadDir(target)
 	if err != nil {
 		return err
 	}
@@ -714,50 +646,50 @@ func installBin(opts Options, sourceRoot, mode string) error {
 		if preserve[base] || nameSet[base] {
 			continue
 		}
-		_ = os.RemoveAll(filepath.Join(binTarget, base))
+		_ = os.RemoveAll(filepath.Join(target, base))
 	}
 	return nil
 }
 
-func repairAssets(opts Options, sourceRoot, mode string) error {
+func repairAssets(sourceRoot, mode string) error {
 	for _, resource := range resourceTypes {
-		target := filepath.Join(opts.cursorDir(), resource, repoName)
+		target := filepath.Join(cursorDir(), resource, repoName)
 		if mode == "link" {
 			if !linkTargetMatches(target, filepath.Join(sourceRoot, resource)) {
-				if err := installResource(opts, resource, sourceRoot, "link"); err != nil {
+				if err := installResource(resource, sourceRoot, "link"); err != nil {
 					return err
 				}
 			}
 		} else if !copyTargetPresent(target) {
-			if err := installResource(opts, resource, sourceRoot, "copy"); err != nil {
+			if err := installResource(resource, sourceRoot, "copy"); err != nil {
 				return err
 			}
 		}
 	}
 	if mode == "link" {
-		if !linkTargetMatches(opts.rulesTarget(), filepath.Join(sourceRoot, rulesDir)) {
-			if err := installRulesSource(opts, sourceRoot, "link"); err != nil {
+		if !linkTargetMatches(rulesTarget(), filepath.Join(sourceRoot, rulesDir)) {
+			if err := installRulesSource(sourceRoot, "link"); err != nil {
 				return err
 			}
 		}
-	} else if !copyTargetPresent(opts.rulesTarget()) {
-		if err := installRulesSource(opts, sourceRoot, "copy"); err != nil {
+	} else if !copyTargetPresent(rulesTarget()) {
+		if err := installRulesSource(sourceRoot, "copy"); err != nil {
 			return err
 		}
 	}
-	if err := installBin(opts, sourceRoot, mode); err != nil {
+	if err := installBin(sourceRoot, mode); err != nil {
 		return err
 	}
 	if mode == "link" {
-		return repairManagedBinaries(opts, sourceRoot)
+		return repairManagedBinaries(sourceRoot)
 	}
 	return nil
 }
 
-func repairManagedBinaries(opts Options, sourceRoot string) error {
+func repairManagedBinaries(sourceRoot string) error {
 	for _, name := range managedBinaries {
 		src := filepath.Join(sourceRoot, binSourceDir, name)
-		dest := filepath.Join(opts.binTarget(), name)
+		dest := filepath.Join(binTarget(), name)
 		if linkTargetMatches(dest, src) {
 			continue
 		}
@@ -778,35 +710,35 @@ func repairManagedBinaries(opts Options, sourceRoot string) error {
 	return nil
 }
 
-func ensureBinaries(opts Options, kind, sourceRoot, mode string) error {
+func ensureBinaries(kind, sourceRoot, mode string) error {
 	if kind == "local" && commandExists("go") && fileExists(filepath.Join(sourceRoot, "Makefile")) {
-		return installManagedBinaries(opts, sourceRoot, mode)
+		return installManagedBinaries(sourceRoot, mode)
 	}
 	if kind == "local" {
-		fmt.Fprintln(opts.errOut(), "Warning: Go not available; downloading release binaries instead.")
+		fmt.Fprintln(os.Stderr, "Warning: Go not available; downloading release binaries instead.")
 	}
-	platform, err := DetectPlatform()
+	platform, err := detectPlatform()
 	if err != nil {
 		return err
 	}
-	tag, _, err := resolveOnlineRelease(opts)
+	tag, _, err := resolveOnlineRelease()
 	if err != nil {
 		return err
 	}
 	for _, name := range managedBinaries {
-		installed := binaryInstalledVersion(opts.binTarget(), name)
-		if opts.Force || !isExecutable(filepath.Join(opts.binTarget(), name)) || !VersionsMatch(installed, tag) {
-			if err := downloadReleaseBinary(opts, name, tag, platform); err != nil {
+		installed := binaryInstalledVersion(binTarget(), name)
+		if !isExecutable(filepath.Join(binTarget(), name)) || !versionsMatch(installed, tag) {
+			if err := downloadReleaseBinary(name, tag, platform); err != nil {
 				return err
 			}
 		} else {
-			fmt.Fprintf(opts.out(), "%s is up to date (%s)\n", name, tag)
+			fmt.Fprintf(os.Stdout, "%s is up to date (%s)\n", name, tag)
 		}
 	}
 	return nil
 }
 
-func installManagedBinaries(opts Options, sourceRoot, mode string) error {
+func installManagedBinaries(sourceRoot, mode string) error {
 	if !commandExists("go") {
 		return fmt.Errorf("missing required command: go")
 	}
@@ -815,14 +747,14 @@ func installManagedBinaries(opts Options, sourceRoot, mode string) error {
 		return err
 	}
 	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "VERSION="+ver)
-	cmd.Stdout = opts.out()
-	cmd.Stderr = opts.errOut()
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("make cuse db-query: %w", err)
 	}
 	for _, name := range managedBinaries {
 		src := filepath.Join(sourceRoot, binSourceDir, name)
-		dest := filepath.Join(opts.binTarget(), name)
+		dest := filepath.Join(binTarget(), name)
 		if !fileExists(src) {
 			return fmt.Errorf("built binary missing: %s", src)
 		}
@@ -839,60 +771,46 @@ func installManagedBinaries(opts Options, sourceRoot, mode string) error {
 		}
 	}
 	if mode == "link" {
-		fmt.Fprintf(opts.out(), "Linked binaries from %s/%s into %s\n", sourceRoot, binSourceDir, opts.binTarget())
+		fmt.Fprintf(os.Stdout, "Linked binaries from %s/%s into %s\n", sourceRoot, binSourceDir, binTarget())
 	} else {
-		fmt.Fprintf(opts.out(), "Built binaries from local source into %s\n", opts.binTarget())
+		fmt.Fprintf(os.Stdout, "Built binaries from local source into %s\n", binTarget())
 	}
 	return nil
 }
 
 // Uninstall removes global toolkit paths. Purge project rules prints a Phase-2 warning.
-func Uninstall(opts Options) error {
-	if opts.SyncRules { // reused as PurgeProjectRules via caller wiring
-		fmt.Fprintln(opts.errOut(), "Warning: --purge-project-rules skipped until Phase 3 (toolkit rules); use scripts/install-rules.sh --purge-all.")
+func Uninstall(purgeProjectRules bool) error {
+	if purgeProjectRules {
+		fmt.Fprintln(os.Stderr, "Warning: --purge-project-rules skipped until Phase 3 (toolkit rules); use scripts/install-rules.sh --purge-all.")
 	}
 	for _, resource := range resourceTypes {
-		target := filepath.Join(opts.cursorDir(), resource, repoName)
+		target := filepath.Join(cursorDir(), resource, repoName)
 		_ = os.RemoveAll(target)
 	}
-	_ = os.RemoveAll(opts.binTarget())
-	fmt.Fprintf(opts.out(), "Removed %s/{commands,skills,agents}/%s.\n", opts.cursorDir(), repoName)
-	fmt.Fprintf(opts.out(), "Removed %s.\n", opts.binTarget())
-	if !opts.SyncRules {
-		fmt.Fprintln(opts.out(), "")
-		fmt.Fprintln(opts.out(), "Project rules under .cursor/rules/ai-toolkit/ were not removed.")
-		fmt.Fprintln(opts.out(), "Run toolkit uninstall --purge-project-rules for full cleanup.")
+	_ = os.RemoveAll(binTarget())
+	fmt.Fprintf(os.Stdout, "Removed %s/{commands,skills,agents}/%s.\n", cursorDir(), repoName)
+	fmt.Fprintf(os.Stdout, "Removed %s.\n", binTarget())
+	if !purgeProjectRules {
+		fmt.Fprintln(os.Stdout, "")
+		fmt.Fprintln(os.Stdout, "Project rules under .cursor/rules/ai-toolkit/ were not removed.")
+		fmt.Fprintln(os.Stdout, "Run toolkit uninstall --purge-project-rules for full cleanup.")
 	}
 	return nil
 }
 
-// UninstallOptions separates purge from install SyncRules flag.
-type UninstallOptions struct {
-	Home              string
-	PurgeProjectRules bool
-	Stdout            io.Writer
-	Stderr            io.Writer
-}
-
-// RunUninstall removes global install paths.
-func RunUninstall(u UninstallOptions) error {
-	opts := Options{Home: u.Home, SyncRules: u.PurgeProjectRules, Stdout: u.Stdout, Stderr: u.Stderr}
-	return Uninstall(opts)
-}
-
-func migrateLegacyBinTarget(opts Options) error {
-	binTarget := opts.binTarget()
-	if !isSymlink(binTarget) {
+func migrateLegacyBinTarget() error {
+	target := binTarget()
+	if !isSymlink(target) {
 		return nil
 	}
-	legacyLink, err := os.Readlink(binTarget)
+	legacyLink, err := os.Readlink(target)
 	if err != nil {
 		return fmt.Errorf("read legacy link: %w", err)
 	}
 	if !filepath.IsAbs(legacyLink) {
-		legacyLink = filepath.Join(filepath.Dir(binTarget), legacyLink)
+		legacyLink = filepath.Join(filepath.Dir(target), legacyLink)
 	}
-	fmt.Fprintf(opts.out(), "Migrating legacy install: %s pointed at scripts/; converting to a real directory.\n", binTarget)
+	fmt.Fprintf(os.Stdout, "Migrating legacy install: %s pointed at scripts/; converting to a real directory.\n", target)
 	cleanupLegacySelfSymlinks(legacyLink)
 
 	tmp, err := os.MkdirTemp("", "toolkit-migrate-*")
@@ -912,10 +830,10 @@ func migrateLegacyBinTarget(opts Options) error {
 		}
 		_ = os.RemoveAll(path)
 	}
-	if err := os.Remove(binTarget); err != nil {
+	if err := os.Remove(target); err != nil {
 		return fmt.Errorf("remove legacy link: %w", err)
 	}
-	if err := os.MkdirAll(binTarget, 0o755); err != nil {
+	if err := os.MkdirAll(target, 0o755); err != nil {
 		return err
 	}
 	for _, base := range []string{"projects.registry", "install-manifest.json", "rules-source", ".env"} {
@@ -923,7 +841,7 @@ func migrateLegacyBinTarget(opts Options) error {
 		if !exists(src) {
 			continue
 		}
-		if err := moveOrCopy(src, filepath.Join(binTarget, base)); err != nil {
+		if err := moveOrCopy(src, filepath.Join(target, base)); err != nil {
 			return err
 		}
 	}
@@ -1126,15 +1044,15 @@ func copyDir(src, dest string) error {
 	})
 }
 
-// LayoutSummary returns a stable string describing the installed tree (for tests).
-func LayoutSummary(home string) (string, error) {
-	cursor := filepath.Join(home, ".cursor")
+// layoutSummary returns a stable string describing the installed tree (tests).
+func layoutSummary() (string, error) {
+	cursor := cursorDir()
 	var lines []string
 	for _, resource := range resourceTypes {
 		p := filepath.Join(cursor, resource, repoName)
 		lines = append(lines, describePath(p, resource+"/ai-toolkit"))
 	}
-	bin := filepath.Join(cursor, repoName)
+	bin := binTarget()
 	if isSymlink(bin) {
 		lines = append(lines, "ai-toolkit -> symlink")
 	} else if st, err := os.Stat(bin); err == nil && st.IsDir() {

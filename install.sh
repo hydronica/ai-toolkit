@@ -54,7 +54,8 @@ Syncs registered project rules when assets change — see scripts/install-rules.
 jq is recommended for install-manifest tracking and attribution checks; install succeeds
 without it but smart updates and attribution status may be unavailable.
 
-Dual-run: --use-go or AI_TOOLKIT_INSTALLER=go runs toolkit install instead of bash.
+Dual-run: --use-go or AI_TOOLKIT_INSTALLER=go runs toolkit (flagless install/check/attribution).
+When catalog.json is missing, migrate-to-catalog.sh runs once from legacy bash files.
 EOF
 }
 
@@ -86,36 +87,60 @@ find_toolkit_for_go_install() {
   return 1
 }
 
+# Create catalog.json from install-manifest.json + projects.registry when missing.
+# Go toolkit reads catalog.json only; bash keeps writing the legacy files.
+# Skip when catalog exists or there is nothing to migrate (fresh install).
+ensure_catalog_json() {
+  local catalog="${BIN_TARGET}/catalog.json"
+  local migrate script_dir
+  if [[ -f "${catalog}" ]]; then
+    return 0
+  fi
+  if [[ ! -f "${BIN_TARGET}/install-manifest.json" && ! -f "${BIN_TARGET}/projects.registry" ]]; then
+    return 0
+  fi
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  if [[ -x "${script_dir}/scripts/migrate-to-catalog.sh" ]]; then
+    migrate="${script_dir}/scripts/migrate-to-catalog.sh"
+  elif [[ -x "${BIN_TARGET}/migrate-to-catalog.sh" ]]; then
+    migrate="${BIN_TARGET}/migrate-to-catalog.sh"
+  else
+    die "catalog.json missing and migrate-to-catalog.sh not found (need jq + scripts/migrate-to-catalog.sh)"
+  fi
+  mkdir -p "${BIN_TARGET}"
+  "${migrate}" "${BIN_TARGET}" || die "failed to create catalog.json via migrate-to-catalog.sh"
+}
+
 exec_toolkit_install() {
   local toolkit_cmd
   if ! toolkit_cmd="$(find_toolkit_for_go_install)"; then
     die "toolkit binary not found (PATH, ~/.cursor/ai-toolkit/toolkit, or go -C cmd/toolkit run .)"
   fi
-  # Drop --use-go; map check/attribution flags to dedicated subcommands so
-  # root go-config does not see unknown global flags when using `go run`.
-  local -a args=()
+  ensure_catalog_json
+  # Drop --use-go and flags toolkit no longer accepts; map check/attribution
+  # to dedicated subcommands so root go-config does not see unknown flags.
   local subcommand="install"
   local arg
   for arg in "$@"; do
     case "${arg}" in
-      --use-go) ;;
+      --use-go|--link|--copy|--force|--sync-rules|--no-sync-rules) ;;
       --check-attribution) subcommand="attribution" ;;
       --check)
         if [[ "${subcommand}" == "install" ]]; then
           subcommand="check"
-        else
-          args+=("${arg}")
         fi
         ;;
-      *) args+=("${arg}") ;;
+      *)
+        die "Unknown argument for toolkit dual-run: ${arg}"
+        ;;
     esac
   done
   # `go run` needs -- so program flags are not eaten by the go tool.
   if [[ "${toolkit_cmd}" == go\ -C\ * ]]; then
     # shellcheck disable=SC2086
-    exec ${toolkit_cmd} -- "${subcommand}" ${args[@]+"${args[@]}"}
+    exec ${toolkit_cmd} -- "${subcommand}"
   fi
-  exec "${toolkit_cmd}" "${subcommand}" ${args[@]+"${args[@]}"}
+  exec "${toolkit_cmd}" "${subcommand}"
 }
 
 die() {
@@ -1124,6 +1149,8 @@ main() {
   if [[ "${use_go}" == "true" ]]; then
     exec_toolkit_install "${original_args[@]}"
   fi
+
+  ensure_catalog_json
 
   if [[ "${check_attribution_only}" == "true" ]]; then
     check_attribution

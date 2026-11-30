@@ -13,43 +13,74 @@ import (
 
 // --- Attribution ---
 
-// CheckAttribution prints CLI/IDE attribution status (encoding/json, no jq).
-func CheckAttribution(opts Options) error {
-	fmt.Fprintln(opts.out(), "Cursor attribution:")
-	cliConfig := cursorCLIConfigPath(opts)
-	commits := readCLIAttributionFlag(cliConfig, "attributeCommitsToAgent")
-	prs := readCLIAttributionFlag(cliConfig, "attributePRsToAgent")
-	cliAttributionLine(opts.out(), "CLI commits", commits)
-	cliAttributionLine(opts.out(), "CLI PRs", prs)
-	if commits == "true" || prs == "true" {
-		fmt.Fprintf(opts.out(), "    Disable in %s:\n", cliConfig)
-		fmt.Fprintln(opts.out(), "      attribution.attributeCommitsToAgent: false")
-		fmt.Fprintln(opts.out(), "      attribution.attributePRsToAgent: false")
+// attrStatus is enabled / disabled / unknown (read or parse failure).
+type attrStatus int
+
+const (
+	attrUnknown attrStatus = iota
+	attrEnabled
+	attrDisabled
+)
+
+func (s attrStatus) on() bool { return s == attrEnabled }
+
+func (s attrStatus) String() string {
+	switch s {
+	case attrEnabled:
+		return "enabled"
+	case attrDisabled:
+		return "disabled"
+	default:
+		return "unknown"
+	}
+}
+
+func boolPtrStatus(v *bool) attrStatus {
+	if v == nil {
+		return attrEnabled // Cursor default when the key is absent
+	}
+	if *v {
+		return attrEnabled
+	}
+	return attrDisabled
+}
+
+// Attribution prints CLI/IDE attribution status (encoding/json, no jq).
+func Attribution() error {
+	fmt.Fprintln(os.Stdout, "Cursor attribution:")
+	cliConfig := cursorCLIConfigPath()
+	commits, prs := readCLIAttribution(cliConfig)
+	printAttributionLine(os.Stdout, "CLI commits", commits, "could not read cli-config.json")
+	printAttributionLine(os.Stdout, "CLI PRs", prs, "could not read cli-config.json")
+	if commits.on() || prs.on() {
+		fmt.Fprintf(os.Stdout, "    Disable in %s:\n", cliConfig)
+		fmt.Fprintln(os.Stdout, "      attribution.attributeCommitsToAgent: false")
+		fmt.Fprintln(os.Stdout, "      attribution.attributePRsToAgent: false")
 	}
 
 	if !commandExists("sqlite3") {
-		fmt.Fprintln(opts.out(), "  IDE commits: skipped (sqlite3 not installed)")
-		fmt.Fprintln(opts.out(), "  IDE PRs:     skipped (sqlite3 not installed)")
+		fmt.Fprintln(os.Stdout, "  IDE commits: skipped (sqlite3 not installed)")
+		fmt.Fprintln(os.Stdout, "  IDE PRs:     skipped (sqlite3 not installed)")
 		return nil
 	}
-	vscdb, ok := cursorIDEVSCDBPath(opts)
+	vscdb, ok := cursorIDEVSCDBPath()
 	if !ok || !fileExists(vscdb) {
-		fmt.Fprintln(opts.out(), "  IDE commits: unknown (Cursor state database not found)")
-		fmt.Fprintln(opts.out(), "  IDE PRs:     unknown (Cursor state database not found)")
-		fmt.Fprintln(opts.out(), "    Check Cursor Settings → Git & PRs → Attribution after opening Cursor")
+		fmt.Fprintln(os.Stdout, "  IDE commits: unknown (Cursor state database not found)")
+		fmt.Fprintln(os.Stdout, "  IDE PRs:     unknown (Cursor state database not found)")
+		fmt.Fprintln(os.Stdout, "    Check Cursor Settings → Git & PRs → Attribution after opening Cursor")
 		return nil
 	}
 	ideCommits := readIDEAttributionFlag(vscdb, "cursor/attributeCommitsToAgent")
 	idePRs := readIDEAttributionFlag(vscdb, "cursor/attributePRsToAgent")
-	fmt.Fprintf(opts.out(), "  IDE commits: %s\n", attributionStatusLabel(ideCommits))
-	fmt.Fprintf(opts.out(), "  IDE PRs:     %s\n", attributionStatusLabel(idePRs))
-	if ideCommits == "true" || idePRs == "true" {
-		fmt.Fprintln(opts.out(), "    Disable in Cursor Settings → Git & PRs → Attribution")
+	printAttributionLine(os.Stdout, "IDE commits", ideCommits, "")
+	printAttributionLine(os.Stdout, "IDE PRs", idePRs, "")
+	if ideCommits.on() || idePRs.on() {
+		fmt.Fprintln(os.Stdout, "    Disable in Cursor Settings → Git & PRs → Attribution")
 	}
 	return nil
 }
 
-func cursorCLIConfigPath(opts Options) string {
+func cursorCLIConfigPath() string {
 	if d := os.Getenv("CURSOR_CONFIG_DIR"); d != "" {
 		return filepath.Join(d, "cli-config.json")
 	}
@@ -58,15 +89,15 @@ func cursorCLIConfigPath(opts Options) string {
 			return filepath.Join(xdg, "cursor", "cli-config.json")
 		}
 	}
-	return filepath.Join(opts.home(), ".cursor", "cli-config.json")
+	return filepath.Join(homeDir(), ".cursor", "cli-config.json")
 }
 
-func cursorIDEVSCDBPath(opts Options) (string, bool) {
+func cursorIDEVSCDBPath() (string, bool) {
 	switch runtime.GOOS {
 	case "darwin":
-		return filepath.Join(opts.home(), "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb"), true
+		return filepath.Join(homeDir(), "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb"), true
 	case "linux":
-		return filepath.Join(opts.home(), ".config", "Cursor", "User", "globalStorage", "state.vscdb"), true
+		return filepath.Join(homeDir(), ".config", "Cursor", "User", "globalStorage", "state.vscdb"), true
 	case "windows":
 		if appdata := os.Getenv("APPDATA"); appdata != "" {
 			return filepath.Join(appdata, "Cursor", "User", "globalStorage", "state.vscdb"), true
@@ -77,88 +108,65 @@ func cursorIDEVSCDBPath(opts Options) (string, bool) {
 	}
 }
 
-func readCLIAttributionFlag(config, key string) string {
+func readCLIAttribution(config string) (commits, prs attrStatus) {
 	data, err := os.ReadFile(config)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "true"
+			return attrEnabled, attrEnabled
 		}
-		return "unknown"
+		return attrUnknown, attrUnknown
 	}
-	var root map[string]json.RawMessage
+	var root struct {
+		Attribution *struct {
+			AttributeCommitsToAgent *bool `json:"attributeCommitsToAgent"`
+			AttributePRsToAgent     *bool `json:"attributePRsToAgent"`
+		} `json:"attribution"`
+	}
 	if err := json.Unmarshal(data, &root); err != nil {
-		return "unknown"
+		return attrUnknown, attrUnknown
 	}
-	raw, ok := root["attribution"]
-	if !ok || string(raw) == "null" {
-		return "true"
+	if root.Attribution == nil {
+		return attrEnabled, attrEnabled
 	}
-	var attr map[string]any
-	if err := json.Unmarshal(raw, &attr); err != nil {
-		return "unknown"
-	}
-	v, ok := attr[key]
-	if !ok {
-		return "true"
-	}
-	switch t := v.(type) {
-	case bool:
-		if t {
-			return "true"
-		}
-		return "false"
-	default:
-		return "true"
-	}
+	return boolPtrStatus(root.Attribution.AttributeCommitsToAgent),
+		boolPtrStatus(root.Attribution.AttributePRsToAgent)
 }
 
-func readIDEAttributionFlag(vscdb, storageKey string) string {
-	out, err := exec.Command("sqlite3", vscdb, "SELECT value FROM ItemTable WHERE key = '"+storageKey+"' LIMIT 1;").Output()
+func readIDEAttributionFlag(vscdb, storageKey string) attrStatus {
+	// Keys are package constants; single-quoted for the sqlite3 CLI.
+	query := "SELECT value FROM ItemTable WHERE key = '" + storageKey + "' LIMIT 1;"
+	out, err := exec.Command("sqlite3", vscdb, query).Output()
 	if err != nil {
-		return "true"
+		return attrEnabled
 	}
 	switch strings.TrimSpace(string(out)) {
 	case "true", "1":
-		return "true"
+		return attrEnabled
 	case "false", "0":
-		return "false"
+		return attrDisabled
 	default:
-		return "true"
+		return attrEnabled
 	}
 }
 
-func attributionStatusLabel(v string) string {
-	switch v {
-	case "true":
-		return "enabled"
-	case "false":
-		return "disabled"
-	default:
-		return "unknown"
+func printAttributionLine(w io.Writer, label string, s attrStatus, unknownHint string) {
+	if s == attrUnknown && unknownHint != "" {
+		fmt.Fprintf(w, "  %s: unknown (%s)\n", label, unknownHint)
+		return
 	}
+	fmt.Fprintf(w, "  %s: %s\n", label, s)
 }
 
-func cliAttributionLine(w io.Writer, label, value string) {
-	switch value {
-	case "true":
-		fmt.Fprintf(w, "  %s: enabled\n", label)
-	case "false":
-		fmt.Fprintf(w, "  %s: disabled\n", label)
-	default:
-		fmt.Fprintf(w, "  %s: unknown (could not read cli-config.json)\n", label)
-	}
-}
-
-func checkGH(opts Options) {
+func checkGH() {
 	if !commandExists("gh") {
-		fmt.Fprintln(opts.out(), "GitHub CLI (gh) is not installed. pr_sum.sh, release_sum.sh, and branch_sum.sh require it.")
-		fmt.Fprintln(opts.out(), "  Install: https://cli.github.com/")
-		fmt.Fprintln(opts.out(), "  Then run: gh auth login")
+		fmt.Fprintln(os.Stdout, "GitHub CLI (gh) is not installed. pr_sum.sh, release_sum.sh, and branch_sum.sh require it.")
+		fmt.Fprintln(os.Stdout, "  Install: https://cli.github.com/")
+		fmt.Fprintln(os.Stdout, "  Then run: gh auth login")
 		return
 	}
 	if exec.Command("gh", "auth", "status").Run() != nil {
-		fmt.Fprintln(opts.out(), "GitHub CLI is installed but not authenticated.")
-		fmt.Fprintln(opts.out(), "  Run: gh auth login")
-		fmt.Fprintln(opts.out(), "  Required for pr_sum.sh, release_sum.sh, and branch_sum.sh.")
+		fmt.Fprintln(os.Stdout, "GitHub CLI is installed but not authenticated.")
+		fmt.Fprintln(os.Stdout, "  Run: gh auth login")
+		fmt.Fprintln(os.Stdout, "  Required for pr_sum.sh, release_sum.sh, and branch_sum.sh.")
 	}
 }

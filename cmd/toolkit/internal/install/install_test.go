@@ -6,61 +6,23 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/hydronica/trial"
 )
 
-func TestNormalizeVersion(t *testing.T) {
-	fn := func(in string) (string, error) {
-		return NormalizeVersion(in), nil
-	}
-	cases := trial.Cases[string, string]{
-		"strips leading v": {Input: "v1.2.3", Expected: "1.2.3"},
-		"unchanged bare":   {Input: "1.2.3", Expected: "1.2.3"},
-	}
-	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
-}
-
-func TestVersionsMatch(t *testing.T) {
+func TestMakePlan(t *testing.T) {
 	type input struct {
-		A, B string
-	}
-	fn := func(in input) (bool, error) {
-		return VersionsMatch(in.A, in.B), nil
-	}
-	cases := trial.Cases[input, bool]{
-		"v prefix equal": {Input: input{"v1.0.0", "1.0.0"}, Expected: true},
-		"mismatch":       {Input: input{"1.0.0", "2.0.0"}, Expected: false},
-		"empty a":        {Input: input{"", "1.0.0"}, Expected: false},
-	}
-	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
-}
-
-func TestDetectPlatform(t *testing.T) {
-	got, err := DetectPlatform()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := runtime.GOOS + "_" + runtime.GOARCH
-	if got != want {
-		t.Fatalf("DetectPlatform() = %q want %q", got, want)
-	}
-}
-
-func TestPlan(t *testing.T) {
-	type input struct {
-		Force     bool
 		Mode      string
-		Prior     Prior
-		RepairBin bool // remove managed binary after fixture install identity
+		Prior     Snapshot
+		RepairBin bool
 		Name      string
 	}
 	type expected struct {
@@ -69,58 +31,57 @@ func TestPlan(t *testing.T) {
 	}
 
 	fn := func(in input) (expected, error) {
-		ResetReleaseCache()
+		cachedRelease = nil
+		// Force offline API so a fixture clone is preferred as local (not behind latest release).
+		prevAPI := gitHubAPIBase
+		gitHubAPIBase = "http://127.0.0.1:0"
+		defer func() {
+			gitHubAPIBase = prevAPI
+			cachedRelease = nil
+		}()
+
 		home := t.TempDir()
+		t.Setenv("HOME", home)
 		src := makeFixtureRepo(t, home, "ai-toolkit")
-		// Seed prior install when Prior has commit so repair/skip paths work.
-		opts := Options{
-			Home:       home,
-			SourceRoot: src,
-			Mode:       in.Mode,
-			Force:      in.Force,
-			Stdout:     ioDiscard{},
-			Stderr:     ioDiscard{},
-			APIBase:    "http://127.0.0.1:0", // unused when SourceRoot set
-		}
+		restore := chdir(t, src)
+		defer restore()
+		silence := discardStdio(t)
+		defer silence()
+
 		if in.Prior.Commit != "" {
-			// Materialize a matching install tree first.
-			p0, err := MakePlan(Options{
-				Home: home, SourceRoot: src, Mode: in.Mode,
-				Force: true, Stdout: ioDiscard{}, Stderr: ioDiscard{},
-			}, Prior{})
+			seed := Snapshot{Mode: in.Mode}
+			p0, err := MakePlan(seed)
 			if err != nil {
 				return expected{}, err
 			}
-			if _, err := Run(Options{
-				Home: home, SourceRoot: src, Mode: in.Mode,
-				Force: true, Stdout: ioDiscard{}, Stderr: ioDiscard{},
-			}, p0); err != nil {
+			if _, err := Run(p0); err != nil {
 				return expected{}, err
 			}
 			if in.RepairBin {
 				_ = os.Remove(filepath.Join(home, ".cursor", "ai-toolkit", "cuse"))
 			}
 		}
-		// Recompute identity from fixture for Prior commit/version when needed.
+
 		prior := in.Prior
 		if prior.Commit == "SAME" {
-			commit, version, err := sourceIdentity(src, "local", opts)
+			commit, version, err := sourceIdentity(src, "local")
 			if err != nil {
 				return expected{}, err
 			}
 			prior.Commit = commit
 			prior.Version = version
 			prior.Source = "local"
-			prior.Mode = in.Mode
+			if prior.Mode == "" {
+				prior.Mode = in.Mode
+			}
 			if prior.Binaries == nil {
 				prior.Binaries = map[string]string{}
 			}
-			// Align binary versions with what Run wrote.
 			for _, name := range managedBinaries {
-				prior.Binaries[name] = binaryInstalledVersion(filepath.Join(home, ".cursor", "ai-toolkit"), name)
+				prior.Binaries[name] = binaryInstalledVersion(binTarget(), name)
 			}
 		}
-		p, err := MakePlan(opts, prior)
+		p, err := MakePlan(prior)
 		if err != nil {
 			return expected{}, err
 		}
@@ -129,30 +90,31 @@ func TestPlan(t *testing.T) {
 
 	cases := trial.Cases[input, expected]{
 		"I4 skip unchanged": {
-			Input:    input{Mode: "link", Prior: Prior{Commit: "SAME", Mode: "link", Source: "local"}},
+			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "link", Source: "local"}},
 			Expected: expected{AssetsAction: "skip", BinariesAction: "skip"},
 		},
 		"I5 check is plan-only (same as skip when unchanged)": {
-			Input:    input{Mode: "copy", Prior: Prior{Commit: "SAME", Mode: "copy", Source: "local"}},
+			Input:    input{Mode: "copy", Prior: Snapshot{Commit: "SAME", Mode: "copy", Source: "local"}},
 			Expected: expected{AssetsAction: "skip", BinariesAction: "skip"},
 		},
-		"I6 force reinstalls": {
-			Input:    input{Mode: "link", Force: true, Prior: Prior{Commit: "SAME", Mode: "link", Source: "local"}},
-			Expected: expected{AssetsAction: "install", BinariesAction: "install"},
+		"mode change in catalog reinstalls": {
+			// Seed link, then plan with Mode=copy + same commit → repair (links are not copies).
+			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "copy", Source: "local"}},
+			Expected: expected{AssetsAction: "repair", BinariesAction: "skip"},
 		},
 		"I8 repair missing binary": {
-			Input:    input{Mode: "link", Prior: Prior{Commit: "SAME", Mode: "link", Source: "local"}, RepairBin: true},
+			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "link", Source: "local"}, RepairBin: true},
 			Expected: expected{AssetsAction: "repair", BinariesAction: "install"},
 		},
 		"install when no prior": {
-			Input:    input{Mode: "link", Prior: Prior{}},
+			Input:    input{Mode: "link", Prior: Snapshot{}},
 			Expected: expected{AssetsAction: "install", BinariesAction: "install"},
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
 
-func TestInstallRun(t *testing.T) {
+func TestRun(t *testing.T) {
 	type input struct {
 		Mode   string
 		Legacy bool
@@ -160,84 +122,85 @@ func TestInstallRun(t *testing.T) {
 	}
 
 	fn := func(in input) (string, error) {
-		ResetReleaseCache()
+		cachedRelease = nil
 		home := t.TempDir()
-		var src string
-		opts := Options{
-			Home:   home,
-			Mode:   in.Mode,
-			Force:  true,
-			Stdout: ioDiscard{},
-			Stderr: ioDiscard{},
-		}
+		t.Setenv("HOME", home)
+		silence := discardStdio(t)
+		defer silence()
 
 		if in.Online {
 			srv := startFakeGitHub(t, home)
 			defer srv.Close()
-			opts.APIBase = srv.URL
-			opts.CodeLoadBase = srv.URL + "/codeload"
-			opts.SourceRoot = "" // force online path via empty + no local resolve
-			// Ensure cwd is not an ai-toolkit clone for ResolveLocalSourceRoot.
-			// We set SourceKind via empty SourceRoot and failing local resolve by
-			// running from a temp cwd.
-			cwd, _ := os.Getwd()
-			defer os.Chdir(cwd)
+			prevAPI, prevCL := gitHubAPIBase, codeLoadBase
+			gitHubAPIBase = srv.URL
+			codeLoadBase = srv.URL + "/codeload"
+			defer func() {
+				gitHubAPIBase = prevAPI
+				codeLoadBase = prevCL
+				cachedRelease = nil
+			}()
 			work := t.TempDir()
-			_ = os.Chdir(work)
-			p, err := MakePlan(opts, Prior{})
+			restore := chdir(t, work)
+			defer restore()
+			p, err := MakePlan(Snapshot{})
 			if err != nil {
 				return "", err
 			}
-			// Force online even if MakePlan found something.
 			p.SourceKind = "online"
 			p.SourceRoot = ""
 			p.Mode = "copy"
 			p.AssetsAction = "install"
 			p.BinariesAction = "install"
-			tag, commit, err := resolveOnlineRelease(opts)
+			tag, commit, err := resolveOnlineRelease()
 			if err != nil {
 				return "", err
 			}
 			p.SourceCommit = commit
 			p.SourceVersion = tag + "@" + commit[:7]
-			if _, err := Run(opts, p); err != nil {
+			if _, err := Run(p); err != nil {
 				return "", err
 			}
-			return LayoutSummary(home)
+			return layoutSummary()
 		}
 
-		src = makeFixtureRepo(t, home, "ai-toolkit")
-		opts.SourceRoot = src
+		prevAPI := gitHubAPIBase
+		gitHubAPIBase = "http://127.0.0.1:0"
+		defer func() {
+			gitHubAPIBase = prevAPI
+			cachedRelease = nil
+		}()
+
+		src := makeFixtureRepo(t, home, "ai-toolkit")
+		restore := chdir(t, src)
+		defer restore()
 
 		if in.Legacy {
-			// Pretend old layout: ~/.cursor/ai-toolkit -> scripts/
 			cursor := filepath.Join(home, ".cursor")
 			_ = os.MkdirAll(cursor, 0o755)
 			scripts := filepath.Join(src, "scripts")
 			_ = os.WriteFile(filepath.Join(scripts, "projects.registry"), []byte("registry\n"), 0o644)
 			_ = os.WriteFile(filepath.Join(scripts, "install-manifest.json"), []byte("{}\n"), 0o644)
 			_ = os.WriteFile(filepath.Join(scripts, ".env"), []byte("X=1\n"), 0o644)
-			_ = os.Symlink("cuse", filepath.Join(scripts, "cuse.self")) // cleanup path tested via migrate
+			_ = os.Symlink("cuse", filepath.Join(scripts, "cuse.self"))
 			_ = os.RemoveAll(filepath.Join(cursor, "ai-toolkit"))
 			if err := os.Symlink(scripts, filepath.Join(cursor, "ai-toolkit")); err != nil {
 				return "", err
 			}
 		}
 
-		p, err := MakePlan(opts, Prior{})
+		p, err := MakePlan(Snapshot{Mode: in.Mode})
 		if err != nil {
 			return "", err
 		}
-		if _, err := Run(opts, p); err != nil {
+		if _, err := Run(p); err != nil {
 			return "", err
 		}
 
-		sum, err := LayoutSummary(home)
+		sum, err := layoutSummary()
 		if err != nil {
 			return "", err
 		}
 		if in.Legacy {
-			// Assert preserved state files.
 			bin := filepath.Join(home, ".cursor", "ai-toolkit")
 			if isSymlink(bin) {
 				return "", fmt.Errorf("bin target still symlink")
@@ -251,20 +214,6 @@ func TestInstallRun(t *testing.T) {
 		}
 		return sum, nil
 	}
-
-	linkExpected := strings.Join([]string{
-		"commands/ai-toolkit: link",
-		"skills/ai-toolkit: link",
-		"agents/ai-toolkit: link",
-		"ai-toolkit/ dir",
-		"  catalog.json: missing", // Run does not write catalog; main does
-		"  install-rules.sh: link",
-		"  rules-source: link",
-		"  cuse: link",
-		"  db-query: link",
-	}, "\n")
-	// LayoutSummary order depends on ReadDir — normalize via comparer that sorts?
-	// Better: return a canonical sorted summary from testFn.
 
 	cases := trial.Cases[input, string]{
 		"I1 link layout": {
@@ -285,7 +234,6 @@ func TestInstallRun(t *testing.T) {
 		},
 	}
 
-	// Custom testFn maps to coarse golden tokens for stable Expected.
 	fn2 := func(in input) (string, error) {
 		sum, err := fn(in)
 		if err != nil {
@@ -293,11 +241,8 @@ func TestInstallRun(t *testing.T) {
 		}
 		switch {
 		case in.Online:
-			if !strings.Contains(sum, "commands/ai-toolkit: dir") && !strings.Contains(sum, "commands/ai-toolkit: file") {
-				// copy mode → dir
-				if !strings.Contains(sum, "commands/ai-toolkit") {
-					return "", fmt.Errorf("online missing commands: %s", sum)
-				}
+			if !strings.Contains(sum, "commands/ai-toolkit") {
+				return "", fmt.Errorf("online missing commands: %s", sum)
 			}
 			if !strings.Contains(sum, "cuse: file") && !strings.Contains(sum, "cuse: link") {
 				return sum, fmt.Errorf("online missing cuse in: %s", sum)
@@ -325,7 +270,6 @@ func TestInstallRun(t *testing.T) {
 					return "", fmt.Errorf("link missing %q in:\n%s", line, sum)
 				}
 			}
-			_ = linkExpected
 			return "LINK", nil
 		default:
 			for _, line := range []string{
@@ -352,24 +296,47 @@ func TestUninstall(t *testing.T) {
 		Purge bool
 	}
 	fn := func(in input) (string, error) {
+		cachedRelease = nil
+		prevAPI := gitHubAPIBase
+		gitHubAPIBase = "http://127.0.0.1:0"
+		defer func() {
+			gitHubAPIBase = prevAPI
+			cachedRelease = nil
+		}()
+
 		home := t.TempDir()
+		t.Setenv("HOME", home)
 		src := makeFixtureRepo(t, home, "ai-toolkit")
-		opts := Options{Home: home, SourceRoot: src, Mode: "copy", Force: true, Stdout: ioDiscard{}, Stderr: ioDiscard{}}
-		p, err := MakePlan(opts, Prior{})
+		restore := chdir(t, src)
+		defer restore()
+		silence := discardStdio(t)
+		defer silence()
+
+		p, err := MakePlan(Snapshot{Mode: "copy"})
 		if err != nil {
 			return "", err
 		}
-		if _, err := Run(opts, p); err != nil {
+		if _, err := Run(p); err != nil {
 			return "", err
 		}
+
 		var stderr bytes.Buffer
-		if err := RunUninstall(UninstallOptions{
-			Home: home, PurgeProjectRules: in.Purge,
-			Stdout: ioDiscard{}, Stderr: &stderr,
-		}); err != nil {
+		oldErr := os.Stderr
+		r, w, err := os.Pipe()
+		if err != nil {
 			return "", err
 		}
-		sum, err := LayoutSummary(home)
+		os.Stderr = w
+		uerr := Uninstall(in.Purge)
+		_ = w.Close()
+		os.Stderr = oldErr
+		_, _ = io.Copy(&stderr, r)
+		_ = r.Close()
+		if uerr != nil {
+			return "", uerr
+		}
+
+		sum, err := layoutSummary()
 		if err != nil {
 			return "", err
 		}
@@ -401,9 +368,10 @@ func TestUninstall(t *testing.T) {
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
 
-func TestCheckAttribution(t *testing.T) {
+func TestAttribution(t *testing.T) {
 	fn := func(cfg string) (string, error) {
 		home := t.TempDir()
+		t.Setenv("HOME", home)
 		cursor := filepath.Join(home, ".cursor")
 		if err := os.MkdirAll(cursor, 0o755); err != nil {
 			return "", err
@@ -414,13 +382,23 @@ func TestCheckAttribution(t *testing.T) {
 				return "", err
 			}
 		}
-		var buf bytes.Buffer
-		// Point CLI config at the fixture (overrides host CURSOR_CONFIG_DIR).
 		t.Setenv("CURSOR_CONFIG_DIR", cursor)
 		t.Setenv("XDG_CONFIG_HOME", "")
-		opts := Options{Home: home, Stdout: &buf, Stderr: ioDiscard{}}
-		if err := CheckAttribution(opts); err != nil {
+
+		var buf bytes.Buffer
+		oldOut := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
 			return "", err
+		}
+		os.Stdout = w
+		aerr := Attribution()
+		_ = w.Close()
+		os.Stdout = oldOut
+		_, _ = io.Copy(&buf, r)
+		_ = r.Close()
+		if aerr != nil {
+			return "", aerr
 		}
 		lines := []string{}
 		for _, line := range strings.Split(buf.String(), "\n") {
@@ -450,9 +428,31 @@ func TestCheckAttribution(t *testing.T) {
 
 // --- fixtures ---
 
-type ioDiscard struct{}
+func chdir(t *testing.T, dir string) func() {
+	t.Helper()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	return func() { _ = os.Chdir(cwd) }
+}
 
-func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
+func discardStdio(t *testing.T) func() {
+	t.Helper()
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = devNull, devNull
+	return func() {
+		os.Stdout, os.Stderr = oldOut, oldErr
+		_ = devNull.Close()
+	}
+}
 
 func makeFixtureRepo(t *testing.T, home, name string) string {
 	t.Helper()
@@ -503,7 +503,7 @@ func writeStubBinary(t *testing.T, path, version string) {
 
 func startFakeGitHub(t *testing.T, home string) *httptest.Server {
 	t.Helper()
-	platform, err := DetectPlatform()
+	platform, err := detectPlatform()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +511,6 @@ func startFakeGitHub(t *testing.T, home string) *httptest.Server {
 	commit := "abcdef1234567890abcdef1234567890abcdef12"
 	versionNumber := "9.9.9"
 
-	// Build a tarball of a minimal source tree.
 	srcRoot := makeFixtureRepo(t, home, "online-src")
 	tarPath := filepath.Join(home, "repo.tar.gz")
 	if err := writeTarGz(tarPath, "ai-toolkit-"+commit[:7], srcRoot); err != nil {

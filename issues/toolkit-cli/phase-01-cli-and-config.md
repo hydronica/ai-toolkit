@@ -77,7 +77,7 @@ One user JSON file at `~/.cursor/ai-toolkit/catalog.json`. Go encodes/decodes it
 
 Requires `jq`. Optional arg: toolkit dir (default `~/.cursor/ai-toolkit`).
 
-Bash install/rules keep using the original two files on this branch until later phases cut over. Contributors (or Phase 2 wiring) run the migration when they want Go to see existing state.
+Bash install/rules keep using the original two files until cutover. **`install.sh` calls this script when `catalog.json` is missing** (and a manifest or registry exists) so Go dual-run sees prior state.
 
 Do not store GitHub tokens in these files.
 
@@ -91,7 +91,7 @@ Do not store GitHub tokens in these files.
 - Deleting `manifest.sh` / stopping bash use of registry (Phase 6)
 - SQLite `state.db` for install/registry
 - `toolkit.toml` user prefs (deferred; see [README.md](README.md) Decision 6)
-- Auto-running migration from `install.sh` (optional later; one-shot is enough for now)
+- ~~Auto-running migration from `install.sh`~~ — done in Phase 2 (`ensure_catalog_json` when catalog missing)
 
 ## Acceptance
 
