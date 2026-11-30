@@ -145,10 +145,10 @@ Verified against branch `go-toolkit`. Issue docs previously had acceptance check
 |-------|--------|-------|
 | 0 | **Done** | Stub CLI, dedicated module, CI + Make, [test-matrix.md](test-matrix.md) |
 | 1 | **Done** | `catalog.go` in `main`: baked-in `DefaultManifest`, `catalog.json` Load/Save, `migrate-to-catalog.sh`, trial tests |
-| 2 | Not started | Subcommands return `Not implemented`; `cmd/toolkit/internal/install/` is empty |
+| 2 | **Done** | `internal/install` Plan/Run/Uninstall/attribution; dual-run `--use-go`; rule sync warned/skipped until Phase 3 |
 | 3–6 | Not started | — |
 
-**Next step:** [Phase 2](phase-02-install.md) — `toolkit install` / `check` / `uninstall` / `attribution` parity with bash.
+**Next step:** [Phase 3](phase-03-rules.md) — `toolkit rules` replaces `install-rules.sh`.
 
 ## Implementation order
 
@@ -156,7 +156,7 @@ Verified against branch `go-toolkit`. Issue docs previously had acceptance check
 |-------|---------|------|--------|
 | 0 | Test matrix, `cmd/toolkit` stub, module layout | [phase-00-baseline.md](phase-00-baseline.md), [test-matrix.md](test-matrix.md) | Done |
 | 1 | Baked-in catalog, `catalog.json` state, bash migrate script | [phase-01-cli-and-config.md](phase-01-cli-and-config.md) | Done |
-| 2 | `toolkit install` / `check` / `uninstall` / `attribution` parity with bash (may still call `install-rules.sh` for sync) | [phase-02-install.md](phase-02-install.md) | Not started |
+| 2 | `toolkit install` / `check` / `uninstall` / `attribution` parity with bash (rule sync skipped until Phase 3) | [phase-02-install.md](phase-02-install.md) | Done |
 | 3 | `toolkit rules` replaces `install-rules.sh` logic | [phase-03-rules.md](phase-03-rules.md) | Not started |
 | 4 | `review`, then `pr` / `release` / `branch` (GitHub still via `gh` if needed) | [phase-04-git-helpers.md](phase-04-git-helpers.md) | Not started |
 | 5 | GitHub HTTP API + shared token resolver; drop `gh`/`jq` for reports | [phase-05-github-api.md](phase-05-github-api.md) | Not started |
