@@ -1,4 +1,5 @@
-package main
+// Package catalog holds toolkit install snapshot and rule-stack manifest types.
+package catalog
 
 import (
 	"bytes"
@@ -6,11 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 const (
-	toolkitDirName  = "ai-toolkit"
-	catalogFileName = "catalog.json"
+	ToolkitDirName  = "ai-toolkit"
+	CatalogFileName = "catalog.json"
 )
 
 // Manifest is the rule-stack catalog (org rules + language stacks).
@@ -27,9 +29,6 @@ type Stack struct {
 
 // State is the single user JSON file: install snapshot plus registered projects.
 // Path: ~/.cursor/ai-toolkit/catalog.json
-// Go reads and writes only this file. Bash still maintains install-manifest.json
-// and projects.registry; install.sh runs scripts/migrate-to-catalog.sh when
-// catalog.json is missing (sources unchanged).
 type State struct {
 	Version     string            `json:"version"`
 	Commit      string            `json:"commit"`
@@ -40,15 +39,14 @@ type State struct {
 	Projects    []Project         `json:"projects,omitempty"`
 }
 
-// Project is one registered project entry.
+// Project is one registered project entry. Rule selection is automatic and
+// link vs copy comes from State.Mode.
 type Project struct {
-	Path   string `json:"path"`
-	Filter string `json:"filter"`
-	Mode   string `json:"mode"` // link|copy
+	Path string `json:"path"`
 }
 
 // DefaultManifest is the baked-in rule-stack catalog.
-// Keep in sync with rules/manifest.json and rules/manifest.sh until Phase 3.
+// Keep in sync with rules/manifest.json and rules/manifest.sh.
 var DefaultManifest = Manifest{
 	OrgRules: []string{"agent-behavior.mdc"},
 	Stacks: map[string]Stack{
@@ -67,15 +65,15 @@ var DefaultManifest = Manifest{
 func DefaultToolkitDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return filepath.Join(os.Getenv("HOME"), ".cursor", toolkitDirName)
+		return filepath.Join(os.Getenv("HOME"), ".cursor", ToolkitDirName)
 	}
-	return filepath.Join(home, ".cursor", toolkitDirName)
+	return filepath.Join(home, ".cursor", ToolkitDirName)
 }
 
 // LoadState reads catalog.json under dir. Missing file yields a zero State.
 func LoadState(dir string) (State, error) {
 	var state State
-	data, err := os.ReadFile(filepath.Join(dir, catalogFileName))
+	data, err := os.ReadFile(filepath.Join(dir, CatalogFileName))
 	switch {
 	case err == nil:
 		if err := json.Unmarshal(data, &state); err != nil {
@@ -89,8 +87,7 @@ func LoadState(dir string) (State, error) {
 	}
 }
 
-// SaveState writes catalog.json (two-space indent). It never reads or writes
-// install-manifest.json or projects.registry (bash / migrate-to-catalog.sh).
+// SaveState writes catalog.json (two-space indent).
 func SaveState(dir string, state State) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("mkdir toolkit dir: %w", err)
@@ -99,13 +96,12 @@ func SaveState(dir string, state State) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, catalogFileName), data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, CatalogFileName), data, 0o644); err != nil {
 		return fmt.Errorf("write catalog: %w", err)
 	}
 	return nil
 }
 
-// marshalIndent encodes the state as two-space pretty-printed JSON.
 func (s State) marshalIndent() ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -115,4 +111,18 @@ func (s State) marshalIndent() ([]byte, error) {
 		return nil, fmt.Errorf("encode catalog: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// RegisterProject records the project path once.
+func (s *State) RegisterProject(path string) {
+	if !slices.ContainsFunc(s.Projects, func(p Project) bool { return p.Path == path }) {
+		s.Projects = append(s.Projects, Project{Path: path})
+	}
+}
+
+// UnregisterProject removes the project and reports whether it was registered.
+func (s *State) UnregisterProject(path string) bool {
+	n := len(s.Projects)
+	s.Projects = slices.DeleteFunc(s.Projects, func(p Project) bool { return p.Path == path })
+	return len(s.Projects) < n
 }

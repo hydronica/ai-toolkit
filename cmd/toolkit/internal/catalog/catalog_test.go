@@ -1,4 +1,4 @@
-package main
+package catalog
 
 import (
 	"encoding/json"
@@ -9,8 +9,6 @@ import (
 	"github.com/hydronica/trial"
 )
 
-// TestDefaultManifestMatchesJSON guards drift between DefaultManifest and
-// rules/manifest.json (CONTRIBUTING.md relies on this check in CI).
 func TestDefaultManifestMatchesJSON(t *testing.T) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -48,7 +46,7 @@ func TestLoadState(t *testing.T) {
 		}
 		defer os.RemoveAll(dir)
 		if content != "" {
-			if err := os.WriteFile(filepath.Join(dir, catalogFileName), []byte(content), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, CatalogFileName), []byte(content), 0o644); err != nil {
 				return State{}, err
 			}
 		}
@@ -68,9 +66,7 @@ func TestLoadState(t *testing.T) {
   "installed_at": "2026-01-01T00:00:00Z",
   "projects": [
     {
-      "path": "/Users/jane/code/api-service",
-      "filter": "auto",
-      "mode": "link"
+      "path": "/Users/jane/code/api-service"
     }
   ]
 }
@@ -82,7 +78,24 @@ func TestLoadState(t *testing.T) {
 				Mode:        "link",
 				InstalledAt: "2026-01-01T00:00:00Z",
 				Projects: []Project{
-					{Path: "/Users/jane/code/api-service", Filter: "auto", Mode: "link"},
+					{Path: "/Users/jane/code/api-service"},
+				},
+			},
+		},
+		"ignores legacy project filter and mode": {
+			Input: `{
+  "projects": [
+    {
+      "path": "/Users/jane/code/api-service",
+      "filter": "go",
+      "mode": "copy"
+    }
+  ]
+}
+`,
+			Expected: State{
+				Projects: []Project{
+					{Path: "/Users/jane/code/api-service"},
 				},
 			},
 		},
@@ -100,7 +113,7 @@ func TestSaveState(t *testing.T) {
 		if err := SaveState(dir, state); err != nil {
 			return "", err
 		}
-		data, err := os.ReadFile(filepath.Join(dir, catalogFileName))
+		data, err := os.ReadFile(filepath.Join(dir, CatalogFileName))
 		if err != nil {
 			return "", err
 		}
@@ -119,7 +132,7 @@ func TestSaveState(t *testing.T) {
 					"db-query": "0.2.0",
 				},
 				Projects: []Project{
-					{Path: "/Users/jane/code/api-service", Filter: "auto", Mode: "link"},
+					{Path: "/Users/jane/code/api-service"},
 				},
 			},
 			Expected: `{
@@ -134,9 +147,7 @@ func TestSaveState(t *testing.T) {
   },
   "projects": [
     {
-      "path": "/Users/jane/code/api-service",
-      "filter": "auto",
-      "mode": "link"
+      "path": "/Users/jane/code/api-service"
     }
   ]
 }

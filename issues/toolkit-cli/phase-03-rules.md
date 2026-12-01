@@ -49,16 +49,16 @@ Preserve:
 
 Each row is a **`trial` case** in `rules_test.go`.
 
-- [ ] `--filter auto` on a Go project (fixture with `go.mod`) selects org + go rules.
-- [ ] `--filter auto` on an empty project errors as bash does.
-- [ ] `--dry-run` prints the same set as bash for fixtures.
-- [ ] `--sync-all` walks `State.Projects` / registry the same way.
-- [ ] Purge/unregister semantics unchanged.
-- [ ] `toolkit install` sync no longer requires `install-rules.sh` logic (shim OK).
+- [x] `--filter auto` on a Go project (fixture with `go.mod`) selects org + go rules.
+- [x] `--filter auto` on an empty project errors as bash does.
+- [x] `--dry-run` prints the same set as bash for fixtures.
+- [x] `--sync-all` walks `State.Projects` / registry the same way.
+- [x] Purge/unregister semantics unchanged.
+- [x] `toolkit install` sync no longer requires `install-rules.sh` logic (shim OK).
 
-## Status (as of 2026-11-24)
+## Status (as of 2026-12-01)
 
-**Not started.** Depends on Phase 1 (`catalog.go`) and Phase 2 (`internal/install` calls into rules sync).
+**Done.** Catalog types live in `internal/catalog`; `toolkit rules` and install-time `rules.SyncAll` / `rules.PurgeAll` are wired.
 
 ## Docs to touch when behavior is ready (not before)
 
