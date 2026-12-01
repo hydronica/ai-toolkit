@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/catalog"
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/remote"
 	"github.com/hydronica/trial"
 )
 
@@ -31,14 +33,13 @@ func TestMakePlan(t *testing.T) {
 	}
 
 	fn := func(in input) (expected, error) {
-		cachedRelease = nil
-		// Force offline API so a fixture clone is preferred as local (not behind latest release).
-		prevAPI := gitHubAPIBase
-		gitHubAPIBase = "http://127.0.0.1:0"
-		defer func() {
-			gitHubAPIBase = prevAPI
-			cachedRelease = nil
-		}()
+		// Offline API so a fixture clone is preferred as local (not behind latest release).
+		gh := remote.GitHubRemote{
+			APIBase:    "http://127.0.0.1:0",
+			CodeLoad:   "http://127.0.0.1:0",
+			Repo:       remote.GitHubRepo,
+			HTTPClient: http.DefaultClient,
+		}
 
 		home := t.TempDir()
 		t.Setenv("HOME", home)
@@ -50,7 +51,7 @@ func TestMakePlan(t *testing.T) {
 
 		if in.Prior.Commit != "" {
 			seed := Snapshot{Mode: in.Mode}
-			p0, err := MakePlan(seed)
+			p0, err := MakePlan(seed, gh)
 			if err != nil {
 				return expected{}, err
 			}
@@ -64,7 +65,7 @@ func TestMakePlan(t *testing.T) {
 
 		prior := in.Prior
 		if prior.Commit == "SAME" {
-			commit, version, err := sourceIdentity(src, "local")
+			commit, version, err := sourceIdentity(src, "local", remote.Release{})
 			if err != nil {
 				return expected{}, err
 			}
@@ -81,7 +82,7 @@ func TestMakePlan(t *testing.T) {
 				prior.Binaries[name] = binaryInstalledVersion(binTarget(), name)
 			}
 		}
-		p, err := MakePlan(prior)
+		p, err := MakePlan(prior, gh)
 		if err != nil {
 			return expected{}, err
 		}
@@ -122,7 +123,6 @@ func TestRun(t *testing.T) {
 	}
 
 	fn := func(in input) (string, error) {
-		cachedRelease = nil
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		silence := discardStdio(t)
@@ -131,18 +131,16 @@ func TestRun(t *testing.T) {
 		if in.Online {
 			srv := startFakeGitHub(t, home)
 			defer srv.Close()
-			prevAPI, prevCL := gitHubAPIBase, codeLoadBase
-			gitHubAPIBase = srv.URL
-			codeLoadBase = srv.URL + "/codeload"
-			defer func() {
-				gitHubAPIBase = prevAPI
-				codeLoadBase = prevCL
-				cachedRelease = nil
-			}()
+			gh := remote.GitHubRemote{
+				APIBase:    srv.URL,
+				CodeLoad:   srv.URL + "/codeload",
+				Repo:       remote.GitHubRepo,
+				HTTPClient: srv.Client(),
+			}
 			work := t.TempDir()
 			restore := chdir(t, work)
 			defer restore()
-			p, err := MakePlan(Snapshot{})
+			p, err := MakePlan(Snapshot{}, gh)
 			if err != nil {
 				return "", err
 			}
@@ -151,25 +149,20 @@ func TestRun(t *testing.T) {
 			p.Mode = "copy"
 			p.AssetsAction = "install"
 			p.BinariesAction = "install"
-			tag, commit, err := resolveOnlineRelease()
-			if err != nil {
-				return "", err
-			}
-			p.SourceCommit = commit
-			p.SourceVersion = tag + "@" + commit[:7]
+			p.SourceCommit = p.Release.Commit
+			p.SourceVersion = p.Release.Tag + "@" + p.Release.Commit[:7]
 			if _, err := Run(p); err != nil {
 				return "", err
 			}
 			return layoutSummary()
 		}
 
-		prevAPI := gitHubAPIBase
-		gitHubAPIBase = "http://127.0.0.1:0"
-		defer func() {
-			gitHubAPIBase = prevAPI
-			cachedRelease = nil
-		}()
-
+		gh := remote.GitHubRemote{
+			APIBase:    "http://127.0.0.1:0",
+			CodeLoad:   "http://127.0.0.1:0",
+			Repo:       remote.GitHubRepo,
+			HTTPClient: http.DefaultClient,
+		}
 		src := makeFixtureRepo(t, home, "ai-toolkit")
 		restore := chdir(t, src)
 		defer restore()
@@ -188,7 +181,7 @@ func TestRun(t *testing.T) {
 			}
 		}
 
-		p, err := MakePlan(Snapshot{Mode: in.Mode})
+		p, err := MakePlan(Snapshot{Mode: in.Mode}, gh)
 		if err != nil {
 			return "", err
 		}
@@ -296,13 +289,12 @@ func TestUninstall(t *testing.T) {
 		Purge bool
 	}
 	fn := func(in input) (string, error) {
-		cachedRelease = nil
-		prevAPI := gitHubAPIBase
-		gitHubAPIBase = "http://127.0.0.1:0"
-		defer func() {
-			gitHubAPIBase = prevAPI
-			cachedRelease = nil
-		}()
+		gh := remote.GitHubRemote{
+			APIBase:    "http://127.0.0.1:0",
+			CodeLoad:   "http://127.0.0.1:0",
+			Repo:       remote.GitHubRepo,
+			HTTPClient: http.DefaultClient,
+		}
 
 		home := t.TempDir()
 		t.Setenv("HOME", home)
@@ -312,7 +304,7 @@ func TestUninstall(t *testing.T) {
 		silence := discardStdio(t)
 		defer silence()
 
-		p, err := MakePlan(Snapshot{Mode: "copy"})
+		p, err := MakePlan(Snapshot{Mode: "copy"}, gh)
 		if err != nil {
 			return "", err
 		}
@@ -320,20 +312,21 @@ func TestUninstall(t *testing.T) {
 			return "", err
 		}
 
-		var stderr bytes.Buffer
-		oldErr := os.Stderr
-		r, w, err := os.Pipe()
-		if err != nil {
-			return "", err
+		if in.Purge {
+			proj := filepath.Join(home, "myapp")
+			if err := os.MkdirAll(filepath.Join(proj, ".cursor", "rules", "ai-toolkit"), 0o755); err != nil {
+				return "", err
+			}
+			state := catalog.State{
+				Projects: []catalog.Project{{Path: proj}},
+			}
+			if err := catalog.SaveState(catalog.DefaultToolkitDir(), state); err != nil {
+				return "", err
+			}
 		}
-		os.Stderr = w
-		uerr := Uninstall(in.Purge)
-		_ = w.Close()
-		os.Stderr = oldErr
-		_, _ = io.Copy(&stderr, r)
-		_ = r.Close()
-		if uerr != nil {
-			return "", uerr
+
+		if err := Uninstall(in.Purge); err != nil {
+			return "", err
 		}
 
 		sum, err := layoutSummary()
@@ -348,10 +341,11 @@ func TestUninstall(t *testing.T) {
 			return "", fmt.Errorf("bin target not removed: %s", sum)
 		}
 		if in.Purge {
-			if !strings.Contains(stderr.String(), "purge-project-rules skipped") {
-				return "", fmt.Errorf("expected purge warning, got %q", stderr.String())
+			target := filepath.Join(home, "myapp", ".cursor", "rules", "ai-toolkit")
+			if _, err := os.Stat(target); err == nil {
+				return "", fmt.Errorf("project rules not purged: %s", target)
 			}
-			out = "removed+purge-warn"
+			out = "removed+purged"
 		}
 		return out, nil
 	}
@@ -360,9 +354,9 @@ func TestUninstall(t *testing.T) {
 			Input:    input{Purge: false},
 			Expected: "removed",
 		},
-		"U2 purge-project-rules warns": {
+		"U2 purge-project-rules purges registered projects": {
 			Input:    input{Purge: true},
-			Expected: "removed+purge-warn",
+			Expected: "removed+purged",
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
@@ -524,7 +518,7 @@ func startFakeGitHub(t *testing.T, home string) *httptest.Server {
 	stubBin := []byte("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then echo " + tag + "; exit 0; fi\n")
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/repos/"+githubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/"+remote.GitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
 		assets := []map[string]string{}
 		for _, name := range managedBinaries {
 			asset := name + "_" + versionNumber + "_" + platform
@@ -538,10 +532,10 @@ func startFakeGitHub(t *testing.T, home string) *httptest.Server {
 			"assets":   assets,
 		})
 	})
-	mux.HandleFunc("/repos/"+githubRepo+"/commits/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/"+remote.GitHubRepo+"/commits/", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha": commit})
 	})
-	mux.HandleFunc("/codeload/"+githubRepo+"/tar.gz/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/codeload/"+remote.GitHubRepo+"/tar.gz/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/gzip")
 		_, _ = w.Write(tarBytes)
 	})

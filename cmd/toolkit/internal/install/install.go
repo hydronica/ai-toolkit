@@ -1,5 +1,4 @@
 // Package install ports install.sh / uninstall.sh into Go.
-// Rule sync is skipped with a warning until Phase 3.
 package install
 
 import (
@@ -13,25 +12,22 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/catalog"
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/remote"
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/rules"
 )
 
 const (
-	repoName        = "ai-toolkit"
-	binSourceDir    = "scripts"
-	rulesDir        = "rules"
-	githubRepo      = "hydronica/ai-toolkit"
-	defaultAPIBase  = "https://api.github.com"
-	defaultCodeLoad = "https://codeload.github.com"
+	repoName     = "ai-toolkit"
+	binSourceDir = "scripts"
+	rulesDir     = "rules"
 )
 
 var (
 	resourceTypes    = []string{"commands", "skills", "agents"}
 	managedBinaries  = []string{"cuse", "db-query"}
 	localBinaryPaths = []string{"cmd/cuse", "cmd/db-query", "Makefile"}
-
-	// Overridable in tests (same package) for httptest GitHub/codeload.
-	gitHubAPIBase = defaultAPIBase
-	codeLoadBase  = defaultCodeLoad
 )
 
 // Snapshot is the install-relevant catalog.json fields (package main maps State).
@@ -59,6 +55,16 @@ type Plan struct {
 	InstalledSource  string
 	SourceRoot       string
 	UsedFallback     bool
+	Remote           remote.GitHubRemote
+	Release          remote.Release // zero Tag when the latest release could not be fetched
+}
+
+// release returns the release resolved by MakePlan, fetching it when MakePlan could not.
+func (p Plan) release() (remote.Release, error) {
+	if p.Release.Tag != "" {
+		return p.Release, nil
+	}
+	return p.Remote.LatestRelease()
 }
 
 func homeDir() string {
@@ -139,7 +145,7 @@ func validateSourceRoot(root string) error {
 	return nil
 }
 
-func sourceIdentity(root, kind string) (commit, version string, err error) {
+func sourceIdentity(root, kind string, rel remote.Release) (commit, version string, err error) {
 	if kind == "local" {
 		if root == "" {
 			return "", "", fmt.Errorf("local install requires ai-toolkit source root")
@@ -155,15 +161,11 @@ func sourceIdentity(root, kind string) (commit, version string, err error) {
 		}
 		return commit, strings.TrimSpace(string(vout)), nil
 	}
-	tag, sha, err := resolveOnlineRelease()
-	if err != nil {
-		return "", "", err
-	}
-	short := sha
+	short := rel.Commit
 	if len(short) > 7 {
 		short = short[:7]
 	}
-	return sha, tag + "@" + short, nil
+	return rel.Commit, rel.Tag + "@" + short, nil
 }
 
 func localBinarySourceVersion(root string) (string, error) {
@@ -205,12 +207,16 @@ func binaryInstalledVersion(binTarget, name string) string {
 }
 
 // MakePlan resolves source/mode from the catalog Snapshot and cwd; decides skip|install|repair.
-func MakePlan(prior Snapshot) (Plan, error) {
-	var p Plan
-	p.InstalledCommit = prior.Commit
-	p.InstalledVersion = prior.Version
-	p.InstalledMode = prior.Mode
-	p.InstalledSource = prior.Source
+func MakePlan(prior Snapshot, gh remote.GitHubRemote) (Plan, error) {
+	p := Plan{
+		InstalledCommit:  prior.Commit,
+		InstalledVersion: prior.Version,
+		InstalledMode:    prior.Mode,
+		InstalledSource:  prior.Source,
+		Remote:           gh,
+	}
+	release, releaseErr := gh.LatestRelease()
+	p.Release = release
 
 	sourceKind := "online"
 	sourceRoot := ""
@@ -218,15 +224,14 @@ func MakePlan(prior Snapshot) (Plan, error) {
 		if err := validateSourceRoot(local); err != nil {
 			return Plan{}, err
 		}
-		_, releaseCommit, err := resolveOnlineRelease()
-		if err == nil && localIsAtOrAhead(local, releaseCommit) {
-			sourceKind = "local"
-			sourceRoot = local
-		} else if err != nil {
-			// Offline or API failure: still prefer local when present.
+		// Offline or API failure: still prefer local when present.
+		if releaseErr != nil || localIsAtOrAhead(local, release.Commit) {
 			sourceKind = "local"
 			sourceRoot = local
 		}
+	}
+	if sourceKind == "online" && releaseErr != nil {
+		return Plan{}, releaseErr
 	}
 
 	mode := prior.Mode
@@ -242,7 +247,7 @@ func MakePlan(prior Snapshot) (Plan, error) {
 		p.UsedFallback = true
 	}
 
-	commit, version, err := sourceIdentity(sourceRoot, sourceKind)
+	commit, version, err := sourceIdentity(sourceRoot, sourceKind, release)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -268,7 +273,7 @@ func MakePlan(prior Snapshot) (Plan, error) {
 		p.AssetsAction = "skip"
 	}
 
-	if binariesNeedUpdate(sourceKind, sourceRoot, mode, prior) {
+	if binariesNeedUpdate(sourceKind, sourceRoot, mode, prior, release) {
 		p.BinariesAction = "install"
 	} else {
 		p.BinariesAction = "skip"
@@ -285,7 +290,7 @@ func localIsAtOrAhead(root, releaseCommit string) bool {
 	return exec.Command("git", "-C", root, "merge-base", "--is-ancestor", releaseCommit, "HEAD").Run() == nil
 }
 
-func binariesNeedUpdate(kind, root, mode string, prior Snapshot) bool {
+func binariesNeedUpdate(kind, root, mode string, prior Snapshot, rel remote.Release) bool {
 	target := binTarget()
 	if kind == "local" && commandExists("go") && fileExists(filepath.Join(root, "Makefile")) {
 		expected, err := localBinarySourceVersion(root)
@@ -312,15 +317,14 @@ func binariesNeedUpdate(kind, root, mode string, prior Snapshot) bool {
 		}
 		return false
 	}
-	tag, _, err := resolveOnlineRelease()
-	if err != nil {
+	if rel.Tag == "" {
 		return true
 	}
 	for _, name := range managedBinaries {
 		if !isExecutable(filepath.Join(target, name)) {
 			return true
 		}
-		if !versionsMatch(binaryInstalledVersion(target, name), tag) {
+		if !versionsMatch(binaryInstalledVersion(target, name), rel.Tag) {
 			return true
 		}
 	}
@@ -471,7 +475,7 @@ func Run(p Plan) (Snapshot, error) {
 	}()
 
 	if p.AssetsAction != "skip" && p.SourceKind == "online" && sourceRoot == "" {
-		tmp, root, err := fetchRemoteSourceRoot(p.SourceCommit)
+		tmp, root, err := p.Remote.FetchSource(p.SourceCommit)
 		if err != nil {
 			return Snapshot{}, err
 		}
@@ -494,7 +498,7 @@ func Run(p Plan) (Snapshot, error) {
 		if root == "" && p.SourceKind == "online" {
 			root = binTarget()
 		}
-		if err := ensureBinaries(p.SourceKind, root, p.Mode); err != nil {
+		if err := ensureBinaries(p, root); err != nil {
 			return Snapshot{}, err
 		}
 	}
@@ -528,7 +532,9 @@ func Run(p Plan) (Snapshot, error) {
 	}
 
 	if p.SyncRules {
-		fmt.Fprintln(os.Stderr, "Warning: rule sync skipped until Phase 3 (toolkit rules); use scripts/install-rules.sh --sync-all.")
+		if err := rules.SyncAll(p.Remote, catalog.DefaultToolkitDir(), false); err != nil {
+			return Snapshot{}, fmt.Errorf("rule sync: %w", err)
+		}
 	}
 	fmt.Fprintf(os.Stdout, "\nTo run the bundled scripts from anywhere, add this to your shell config (e.g. ~/.zshrc or ~/.bashrc):\n")
 	fmt.Fprintf(os.Stdout, "  export PATH=\"${HOME}/.cursor/%s:${PATH}\"\n\n", repoName)
@@ -710,29 +716,29 @@ func repairManagedBinaries(sourceRoot string) error {
 	return nil
 }
 
-func ensureBinaries(kind, sourceRoot, mode string) error {
-	if kind == "local" && commandExists("go") && fileExists(filepath.Join(sourceRoot, "Makefile")) {
-		return installManagedBinaries(sourceRoot, mode)
+func ensureBinaries(p Plan, sourceRoot string) error {
+	if p.SourceKind == "local" && commandExists("go") && fileExists(filepath.Join(sourceRoot, "Makefile")) {
+		return installManagedBinaries(sourceRoot, p.Mode)
 	}
-	if kind == "local" {
+	if p.SourceKind == "local" {
 		fmt.Fprintln(os.Stderr, "Warning: Go not available; downloading release binaries instead.")
 	}
 	platform, err := detectPlatform()
 	if err != nil {
 		return err
 	}
-	tag, _, err := resolveOnlineRelease()
+	rel, err := p.release()
 	if err != nil {
 		return err
 	}
 	for _, name := range managedBinaries {
 		installed := binaryInstalledVersion(binTarget(), name)
-		if !isExecutable(filepath.Join(binTarget(), name)) || !versionsMatch(installed, tag) {
-			if err := downloadReleaseBinary(name, tag, platform); err != nil {
+		if !isExecutable(filepath.Join(binTarget(), name)) || !versionsMatch(installed, rel.Tag) {
+			if err := downloadReleaseBinary(p.Remote, rel, name, platform); err != nil {
 				return err
 			}
 		} else {
-			fmt.Fprintf(os.Stdout, "%s is up to date (%s)\n", name, tag)
+			fmt.Fprintf(os.Stdout, "%s is up to date (%s)\n", name, rel.Tag)
 		}
 	}
 	return nil
@@ -781,7 +787,9 @@ func installManagedBinaries(sourceRoot, mode string) error {
 // Uninstall removes global toolkit paths. Purge project rules prints a Phase-2 warning.
 func Uninstall(purgeProjectRules bool) error {
 	if purgeProjectRules {
-		fmt.Fprintln(os.Stderr, "Warning: --purge-project-rules skipped until Phase 3 (toolkit rules); use scripts/install-rules.sh --purge-all.")
+		if err := rules.PurgeAll(catalog.DefaultToolkitDir()); err != nil {
+			return fmt.Errorf("purge project rules: %w", err)
+		}
 	}
 	for _, resource := range resourceTypes {
 		target := filepath.Join(cursorDir(), resource, repoName)

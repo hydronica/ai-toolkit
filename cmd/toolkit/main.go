@@ -4,15 +4,26 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 
 	goconfig "github.com/hydronica/go-config"
 
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/catalog"
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/install"
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/remote"
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/rules"
 )
 
 // Set at link time: -ldflags "-X main.version=…"
 var version = "dev"
+
+var githubRemote = remote.GitHubRemote{
+	APIBase:    remote.GitHubAPIBase,
+	CodeLoad:   remote.CodeLoadBase,
+	Repo:       remote.GitHubRepo,
+	HTTPClient: http.DefaultClient,
+}
 
 var rootHelp = `toolkit ` + version + ` — Cursor AI toolkit CLI
 
@@ -66,7 +77,15 @@ Usage:
 const rulesHelp = `toolkit rules — project rule management
 
 Usage:
-  toolkit rules <install|sync|list|purge|unregister> [flags]
+  toolkit rules install [--dry-run] [project-dir]
+  toolkit rules sync
+  toolkit rules list
+  toolkit rules unregister <project-dir>
+  toolkit rules purge <project-dir>
+  toolkit rules purge --purge-all
+
+Rule selection is automatic: org rules plus every stack detected in the project.
+Link or copy comes from the global "mode" in catalog.json.
 `
 
 const reviewHelp = `toolkit review — local review summary
@@ -161,8 +180,8 @@ func runCheck(rest []string) error {
 }
 
 func doInstall(checkOnly bool) error {
-	toolkitDir := DefaultToolkitDir()
-	state, err := LoadState(toolkitDir)
+	toolkitDir := catalog.DefaultToolkitDir()
+	state, err := catalog.LoadState(toolkitDir)
 	if err != nil {
 		return err
 	}
@@ -173,7 +192,7 @@ func doInstall(checkOnly bool) error {
 		Mode:     state.Mode,
 		Binaries: state.Binaries,
 	}
-	plan, err := install.MakePlan(prior)
+	plan, err := install.MakePlan(prior, githubRemote)
 	if err != nil {
 		return err
 	}
@@ -191,7 +210,7 @@ func doInstall(checkOnly bool) error {
 	state.Mode = result.Mode
 	state.InstalledAt = result.InstalledAt
 	state.Binaries = result.Binaries
-	return SaveState(toolkitDir, state)
+	return catalog.SaveState(toolkitDir, state)
 }
 
 func runUninstall(rest []string) error {
@@ -216,7 +235,115 @@ func runAttribution(rest []string) error {
 }
 
 func runRules(rest []string) error {
-	return notImplemented
+	if len(rest) < 1 {
+		return fmt.Errorf("rules: expected subcommand (install|sync|list|purge|unregister)")
+	}
+	toolkitDir := catalog.DefaultToolkitDir()
+	switch rest[0] {
+	case "install":
+		return runRulesInstall(rest[1:], toolkitDir)
+	case "sync":
+		return runRulesSync(rest[1:], toolkitDir)
+	case "list":
+		return runRulesList(rest[1:], toolkitDir)
+	case "unregister":
+		return runRulesUnregister(rest[1:], toolkitDir)
+	case "purge":
+		return runRulesPurge(rest[1:], toolkitDir)
+	case "-h", "-help", "help":
+		fmt.Fprint(os.Stderr, rulesHelp)
+		return nil
+	default:
+		return fmt.Errorf("unknown rules subcommand: %s", rest[0])
+	}
+}
+
+func runRulesInstall(rest []string, toolkitDir string) error {
+	fs := flag.NewFlagSet("rules install", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	dryRun := fs.Bool("dry-run", false, "print plan without installing")
+	fs.Usage = func() { fmt.Fprint(os.Stderr, rulesHelp) }
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if fs.NArg() > 1 {
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	projectArg := ""
+	if fs.NArg() == 1 {
+		projectArg = fs.Arg(0)
+	}
+	state, err := catalog.LoadState(toolkitDir)
+	if err != nil {
+		return err
+	}
+	err = rules.InstallProject(rules.InstallOpts{
+		ProjectRoot: projectArg,
+		Mode:        state.Mode,
+		DryRun:      *dryRun,
+		ToolkitDir:  toolkitDir,
+		Manifest:    catalog.DefaultManifest,
+		Remote:      githubRemote,
+	})
+	if err != nil {
+		return err
+	}
+	if *dryRun {
+		fmt.Fprintln(os.Stdout, "Dry run — no files written.")
+	}
+	return nil
+}
+
+func runRulesSync(rest []string, toolkitDir string) error {
+	fs := flag.NewFlagSet("rules sync", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	return rules.SyncAll(githubRemote, toolkitDir, false)
+}
+
+func runRulesList(rest []string, toolkitDir string) error {
+	fs := flag.NewFlagSet("rules list", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	return rules.List(toolkitDir)
+}
+
+func runRulesUnregister(rest []string, toolkitDir string) error {
+	fs := flag.NewFlagSet("rules unregister", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: toolkit rules unregister <project-dir>")
+	}
+	return rules.Unregister(toolkitDir, fs.Arg(0))
+}
+
+func runRulesPurge(rest []string, toolkitDir string) error {
+	fs := flag.NewFlagSet("rules purge", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	purgeAll := fs.Bool("purge-all", false, "purge all registered projects")
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if *purgeAll {
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unexpected arguments with --purge-all: %v", fs.Args())
+		}
+		return rules.PurgeAll(toolkitDir)
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: toolkit rules purge <project-dir>  or  toolkit rules purge --purge-all")
+	}
+	return rules.Purge(toolkitDir, fs.Arg(0))
 }
 
 func runReport(name string, rest []string, description string) error {
