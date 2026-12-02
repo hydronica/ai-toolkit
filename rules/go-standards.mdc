@@ -52,6 +52,15 @@ When the choice is non-obvious, add a one-line comment explaining why discard is
 - Prefer early returns and guard clauses: handle errors and edge cases first, then the happy path at minimal indentation.
 - When logic branches repeatedly, extract a helper or `switch` on a discriminant instead of stacking `else if`.
 
+#### For loops
+
+Go has a single loop keyword (`for`); `range` and the condition-only form are variants, not separate loop types.
+
+- Use `for … range` when you need each slice/string element, map key/value, or channel value—this is the right tool for collection-driven work.
+- For index- or counter-driven loops, use **`for init; cond; post`** and keep **init and post in the header**—e.g. `for i := 0; i < n; i++`. Do not mimic `while` with setup before the loop and the step only at the bottom of the body (`i := 0` then `for i < n { …; i++ }`), or hide the counter in `for { … }` with `break`.
+- Irregular progression still belongs in `post` (or a short `init; cond; post` you can read at a glance)—not scattered updates in the body when a single header would do.
+- `for _, v := range xs` **copies** each element—fine for small values; for huge structs use `for i := 0; i < len(xs); i++` and index `xs[i]`, or range over `[]*T` when pointers are already the API.
+
 ### Return values
 
 - Default shape: one primary value plus an optional `error` (e.g. `(T, error)` or `error` alone).
@@ -111,6 +120,33 @@ When the choice is non-obvious, add a one-line comment explaining why discard is
 2. “For testing only” alone → rarely—fake at boundary instead  
 3. Library exporting wide interfaces consumers did not ask for → avoid  
 4. Single concrete type forever → skip the interface  
+
+### Function vs package-level var or const?
+
+1. Static per call → package-level `var`, or `const` for scalars/strings—not a function that rebuilds the same value every time.
+2. Depends on arguments or environment → function. Single-expression “name only” helpers → inline or `const`.
+3. Mutable package `var` is shared state—keep unexported or document immutability expectations.
+
+### Struct creation (`New…` / `Default…`)?
+
+Builds on **Function vs package-level var or const?** for struct values.
+
+1. Fields from `const`s or obvious defaults only → composite literal at the call site; no `NewT()` / `DefaultT()` that only returns `T{…}`.
+2. Fixed string lists → `const` array or several `const` strings; slice view without alloc → `constArray[:]`.
+3. Endpoints or `*http.Client` → literal per call site (prod from `const`s; tests with `httptest` URL and `srv.Client()`). Do not repoint package URL `var`s in tests.
+4. `New…` when validation, env/config, I/O, or field logic a literal cannot express.
+5. Baked domain data synced with on-disk JSON → documented package `var`, not a factory.
+
+### Function vs method?
+
+1. Uses or updates receiver data → method (name should not repeat the type).
+2. No receiver data, not a constructor → package-level function.
+
+### Index or counter loop?
+
+1. Values from a collection → `for … range`.
+2. Regular index or counter → `for init; cond; post` (init/post in the header, not before the loop or only in the body).
+3. Body-only increment or `for { … break }` for a simple counter → refactor to (2).
 
 ### New helper?
 
@@ -208,7 +244,3 @@ Compile-time restriction; use intentional equality logic.
 ### Nil slice append
 
 Appending to `nil` slice is idiomatic in Go.
-
-### Large values in range
-
-`for _, v := range bigValues` copies `v` each iteration—use indexes or slices of pointers for huge structs.
