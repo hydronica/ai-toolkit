@@ -1,4 +1,4 @@
-# Phase 5 — GitHub API (`cmd/toolkit/internal/github`)
+# Phase 5 — GitHub API (`cmd/toolkit/internal/gitreport/client.go`)
 
 Reports talk to GitHub over HTTP. Users do not need `gh` or `jq` for `toolkit pr`, `toolkit release`, or `toolkit branch`.
 
@@ -11,14 +11,14 @@ One token resolver and a small GitHub client used by the helper subcommands. Aut
 ## Layout
 
 ```text
-cmd/toolkit/internal/github/
-  github.go         # Client (REST/GraphQL), pagination, token resolver
-  github_test.go    # trial rows for token precedence and API fixtures
+cmd/toolkit/internal/gitreport/
+  client.go         # Client (REST/GraphQL), pagination, token resolver
+  client_test.go    # trial rows for token precedence and API fixtures
 ```
 
-Use **one** `github` package. Do not split `token.go` / `client.go` / `types.go` unless the file passes ~600 lines. The token resolver is a function in `github.go`, not a separate package.
+The GitHub client lives in **`package gitreport`** (not a separate `internal/github` tree). Do not split token/client into extra files unless `client.go` passes ~1000 lines.
 
-The HTTP client is a boundary. Consumers (`gitreport`, `install`) declare the minimal interface they need. Tests use `httptest.Server` or `httpmock`, not a hand-rolled fake client.
+Report entrypoints take `*Client`; methods are nil-safe. Tests use `httptest.Server`, not a hand-rolled fake client. `install` is unchanged.
 
 ## Token resolution (in order)
 
@@ -72,9 +72,9 @@ Each row is a **`trial` case** in `github_test.go`.
 - [ ] `jq` is not referenced in helper code paths.
 - [ ] Pagination limit documented (today: `gh pr list --limit 500`); warning when truncated.
 
-## Status (as of 2026-11-24)
+## Status (as of 2026-12-02)
 
-**Not started.** `cmd/toolkit/internal/github/` does not exist. Depends on Phase 4 (`gitreport`).
+**Done (reports).** `gitreport/client.go` provides REST/GraphQL client and token resolver; reports use `*gitreport.Client` (no `gh` exec on report paths). Token fallback may still run `gh auth token` when the binary is on PATH. `install/attribution.go` unchanged.
 
 ## Test plan
 

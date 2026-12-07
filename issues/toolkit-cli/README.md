@@ -41,7 +41,7 @@ scripts/
   migrate-to-catalog.sh  # bash files → catalog.json when missing (install.sh calls this)
 ```
 
-Feature packages under `cmd/toolkit/internal/` are added when a phase needs them (`rules`, `gitreport`, `github`). Catalog/state lives in `package main` for now; extract later if another package must import it. Do not create kind-split packages (`types`, `errors`, `util`) or extra `main` packages.
+Feature packages under `cmd/toolkit/internal/` are added when a phase needs them (`rules`, `gitreport` including `client.go` for GitHub HTTP). Catalog/state lives in `package main` for now; extract later if another package must import it. Do not create kind-split packages (`types`, `errors`, `util`) or extra `main` packages.
 
 ## Rules that shape every phase
 
@@ -49,7 +49,7 @@ These come from [`rules/go-standards.mdc`](../../rules/go-standards.mdc), [`rule
 
 - **Tests:** each acceptance item that compares against bash or fixture output is a **`trial` row** with golden `Expected` in an existing (or the one new) `Test…` per exported symbol. No parallel harness, nested `t.Run` loops, or per-scenario `_test.go` files.
 - **Interfaces:** define only where a real external boundary needs swapping (filesystem, `gh`, HTTP). Consumer-defined and minimal. No interfaces "for testing only."
-- **Files:** one primary `.go` file per package until ~600+ lines. Keep types with their methods.
+- **Files:** one primary `.go` file per package until ~1000 lines. Keep types with their methods.
 - **Errors:** `fmt.Errorf("context: %w", err)` for wrapped errors; no typed-nil `error` returns.
 
 ## Decisions
