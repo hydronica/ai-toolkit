@@ -1,80 +1,36 @@
-# `toolkit` CLI: replace bash, `jq`, and (later) `gh`
+# Toolkit CLI switchover
 
-End state: one Go binary, `toolkit`, owns install, rules, and the Git/GitHub helper reports. Users do not need `jq`. They do not need `gh` for those reports after Phase 5. `cuse` and `db-query` stay separate binaries.
+Replace bash helpers, `jq`, and `gh` (for reports) with one Go binary: `toolkit`. `cuse` and `db-query` stay separate binaries. Curl `install.sh` remains the public entrypoint until Phase 6 shrinks it to a download stub.
 
-Curl bootstrap stays. Bash scripts stay until every subcommand matches today’s behavior; then they become shims or go away.
+## Status
 
-## Problem
+Last verified: **2026-12-07** (branch `go-toolkit`).
 
-Today’s surface is split across bash, `jq`, `gh`, Make, and two GoReleaser configs:
+| Phase | Status | Notes |
+|-------|--------|--------|
+| [0 — baseline](phase-00-baseline.md) | Done | Module layout, CI, [test matrix](test-matrix.md) |
+| [1 — catalog](phase-01-cli-and-config.md) | Done | `internal/catalog`, `catalog.json`, migrate script |
+| [2 — install](phase-02-install.md) | Done | Flagless `install` / `check` / `uninstall` / `attribution` |
+| [3 — rules](phase-03-rules.md) | Done | `toolkit rules`; install sync uses `internal/rules` |
+| [4 — git helpers](phase-04-git-helpers.md) | In progress | Reports implemented; golden parity tests still open |
+| [5 — GitHub API](phase-05-github-api.md) | Done (reports) | `gitreport.Client`; no `gh`/`jq` on report paths |
+| [6 — cutover](phase-06-cutover.md) | Not started | Thin `install.sh`, doc updates, delete duplicate bash |
 
-| Piece | Role | Extra deps |
-|-------|------|------------|
-| `install.sh` (~1,150 lines) | Global Cursor assets, binaries, manifest, repair, rule sync | `jq` for the install manifest |
-| `uninstall.sh` | Global teardown | — |
-| `scripts/install-rules.sh` (~780 lines) | Project rules + `projects.registry` | — |
-| `rules/manifest.sh` | Sourced bash arrays (org + stacks) | bash |
-| `scripts/review_sum.sh` | PR-ready local review | `git` only |
-| `scripts/pr_sum.sh` | PR context, templates | `gh` |
-| `scripts/release_sum.sh` | Tag / bump context | `gh` |
-| `scripts/branch_sum.sh` | Branch audit | `gh` + `jq` for PR/protection data |
-| `Makefile` | Build `cuse` / `db-query` into `scripts/` | Go |
-| `cmd/cuse`, `cmd/db-query` | Separate product binaries | own modules + GoReleaser |
+**Next:** Finish Phase 4 acceptance trials, then Phase 6 (shims for `install-rules.sh` / full `install.sh` cutover are not done yet).
 
-Pain: JSON in bash, untestable install paths, and agent commands that fail unless `gh` and `jq` are on PATH.
+### What still runs bash
 
-Mage is **not** part of this plan. Contributors use `go run` / `go test` (optional Makefile forwarders).
+| Piece | Today |
+|-------|--------|
+| `install.sh` | Full installer; `--use-go` or `AI_TOOLKIT_INSTALLER=go` execs flagless `toolkit install` |
+| `install-rules.sh` | Full implementation (~780 lines); use `toolkit rules` directly |
+| `uninstall.sh` | Bash teardown |
+| `scripts/*_sum.sh` | **Shims** — deprecation line on stderr, then `exec toolkit …` |
+| `migrate-to-catalog.sh` | Creates `catalog.json` from legacy JSON (needs `jq`) while bash owns install |
 
-## Current layout (keep this)
+Helper reports (`review`, `pr`, `release`, `branch`) are implemented in Go. Prefer `toolkit` over the shims.
 
-The repo already has the module and package shape this plan builds on. Phases add files under it; they do not reorganize it.
-
-```text
-cmd/toolkit/
-  go.mod              # dedicated module (mirrors cmd/cuse)
-  main.go             # package main; subcommand dispatch + help text
-  catalog.go          # baked-in rule catalog + catalog.json state helpers
-  catalog_test.go
-  internal/
-    install/          # Plan / Run / Uninstall / Attribution (Phase 2)
-scripts/
-  migrate-to-catalog.sh  # bash files → catalog.json when missing (install.sh calls this)
-```
-
-Feature packages under `cmd/toolkit/internal/` are added when a phase needs them (`rules`, `gitreport` including `client.go` for GitHub HTTP). Catalog/state lives in `package main` for now; extract later if another package must import it. Do not create kind-split packages (`types`, `errors`, `util`) or extra `main` packages.
-
-## Rules that shape every phase
-
-These come from [`rules/go-standards.mdc`](../../rules/go-standards.mdc), [`rules/go-testing.mdc`](../../rules/go-testing.mdc), and [`rules/go-project-structure.md`](../../rules/go-project-structure.md):
-
-- **Tests:** each acceptance item that compares against bash or fixture output is a **`trial` row** with golden `Expected` in an existing (or the one new) `Test…` per exported symbol. No parallel harness, nested `t.Run` loops, or per-scenario `_test.go` files.
-- **Interfaces:** define only where a real external boundary needs swapping (filesystem, `gh`, HTTP). Consumer-defined and minimal. No interfaces "for testing only."
-- **Files:** one primary `.go` file per package until ~1000 lines. Keep types with their methods.
-- **Errors:** `fmt.Errorf("context: %w", err)` for wrapped errors; no typed-nil `error` returns.
-
-## Decisions
-
-1. **GitHub in the binary, later.** Phases 0–4 may still use `gh` when a report needs GitHub. Phase 5 talks to the GitHub API from Go so those subcommands no longer require the CLI. Mutating agent steps (`gh pr create`, `gh release create`) stay in command docs until a follow-up adds `toolkit pr create` / `toolkit release create`.
-2. **Reuse tokens `gh` already has.** Resolve in order: `GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, then the token stored by `gh` (env / `hosts.yml`). Do not invent a second login in v1. See [Phase 5](phase-05-github-api.md).
-3. **New command names.** Skills and commands call `toolkit pr`, `toolkit review`, `toolkit release`, `toolkit branch`, `toolkit rules`, not `pr_sum.sh`. During dual-run, old script paths still work.
-4. **Keep `cuse` and `db-query` separate.** Install still builds or downloads them. See [combining-binaries.md](combining-binaries.md); not scheduled.
-5. **Config: JSON files, not SQLite.** Bake the rule-stack catalog into `cmd/toolkit/catalog.go` (`DefaultManifest`). Keep `rules/manifest.json` / `manifest.sh` for bash dual-run until Phase 3. Go state is `catalog.json` (install fields + `projects`). Bash keeps writing `install-manifest.json` + `projects.registry`; `install.sh` runs `scripts/migrate-to-catalog.sh` when `catalog.json` is missing (sources unchanged). Files stay `cat`-able and hand-editable.
-6. **Catalog-first, minimal flags.** `toolkit install` takes **no flags**; mode and install snapshot come from `catalog.json` (empty `mode` → link for local clones, copy online). Prefer editing `catalog.json` over growing the CLI. Bash `install.sh` keeps its legacy flags for the bash path until Phase 6; `--use-go` strips them and runs flagless `toolkit`. A user-prefs file (`toolkit.toml`) is **deferred**.
-7. **Windows.** Keep the Git Bash / WSL curl `install.sh` stub. Also document `go install` for people who have Go. No MSI/native installer in this work.
-8. **Dual-run until verified.** Do not delete bash until Go matches. Then convert scripts to shims (`exec toolkit …`) or remove them and update commands/skills in the same change.
-
-## Constraints (unchanged)
-
-1. **`install.sh` remains the public curl entrypoint**, as a thin download/exec stub after cutover:
-   ```bash
-   sh -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/main/install.sh)"
-   ```
-2. **Backwards-compatible `~/.cursor/` layout.** Go CLI: `toolkit install` (no flags), `toolkit check`, `toolkit attribution`, `toolkit uninstall [--purge-project-rules]`. Bash `install.sh` may still accept legacy flags on the bash path until Phase 6.
-3. **Platforms:** macOS, Linux, Windows via Git Bash / WSL / MSYS (as today).
-4. **Curl users do not need Go, Mage, or Make.**
-5. **Link-mode contributors:** edit clone → rebuild `cuse` / `db-query` → symlinked binaries on PATH still update.
-
-## Target command surface
+## Command surface
 
 ```text
 toolkit install                  # catalog-driven; no flags
@@ -84,85 +40,124 @@ toolkit attribution
 
 toolkit rules install|sync|list|purge|unregister
 
-toolkit review [flags]           # review_sum.sh
-toolkit pr [flags]               # pr_sum.sh
-toolkit release [flags]          # release_sum.sh
-toolkit branch [flags]           # branch_sum.sh
+toolkit review [flags]           # was review_sum.sh
+toolkit pr [flags]               # was pr_sum.sh
+toolkit release [flags]          # was release_sum.sh
+toolkit branch [flags]           # was branch_sum.sh
 ```
 
-Install `toolkit` to `~/.cursor/ai-toolkit/toolkit` (on PATH with the other binaries). Contributor workflow:
+Install path: `~/.cursor/ai-toolkit/toolkit` (with `cuse` / `db-query`).
 
-```text
+### Contributor workflow
+
+```bash
 go -C cmd/toolkit run . --help
 go -C cmd/toolkit run . install
 go -C cmd/toolkit test ./...
 # or: make toolkit && make test
 ```
 
-Optional: `go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest` once the module is published.
+Optional after publish: `go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest` (still run `toolkit install` for Cursor assets).
 
-## Architecture (end state)
+## Problem
+
+Install and Git helper logic is split across bash, `jq`, `gh`, Make, and two Go binaries:
+
+| Piece | Role | Extra deps |
+|-------|------|------------|
+| `install.sh` | Global Cursor assets, binaries, manifest, repair | `jq` for legacy manifest paths |
+| `install-rules.sh` | Project rules + registry | — |
+| `*_sum.sh` | PR / review / release / branch reports | was `gh` + `jq` (Go reports do not) |
+| `cmd/cuse`, `cmd/db-query` | Product binaries | own modules + GoReleaser |
+
+Mage is out of scope. Use `go run`, `go test`, and optional Makefile targets.
+
+## Repo layout
 
 ```text
-End user (no Go):
-  curl install.sh  →  detect OS/arch  →  download toolkit  →  toolkit install
-  toolkit pr | review | release | branch | rules …
-
-Contributor (clone):
-  go run ./cmd/toolkit install   # link mode when catalog mode empty + local clone
-  make / go build for cuse and db-query (unchanged modules)
-
-install.sh (after Phase 6):
-  platform detect, download, checksum, exec toolkit install
+cmd/toolkit/
+  go.mod
+  main.go, main_report.go     # dispatch only
+  internal/
+    catalog/                  # DefaultManifest, catalog.json Load/Save
+    install/                  # Plan / Run / Uninstall / Attribution
+    rules/                    # install | sync | list | purge | unregister
+    gitreport/                # review | pr | release | branch + client.go
+    remote/                   # GitHub download URLs for online install
+    archive/                  # tarball helpers
+scripts/
+  migrate-to-catalog.sh       # legacy → catalog.json (dual-run)
+  *_sum.sh                    # shims → toolkit (Phase 4+)
 ```
 
-**Still bash until Phase 6:** every `*.sh` CLI. Go is catalog-first (minimal flags); bash may keep a wider flag surface until cutover.
+Add files under existing packages. Do not split into kind packages (`types`, `util`) or extra `main` packages. See [go-project-structure.md](../../rules/go-project-structure.md).
+
+### Engineering rules (all phases)
+
+From [go-standards.mdc](../../rules/go-standards.mdc), [go-testing.mdc](../../rules/go-testing.mdc):
+
+- Acceptance comparisons → **`trial` rows** with golden `Expected` in one `Test…` per symbol.
+- Interfaces only at real boundaries (filesystem, HTTP). No test-only interfaces.
+- One primary `.go` file per package until ~1000 lines.
+- Wrap errors: `fmt.Errorf("context: %w", err)`.
+
+## Decisions
+
+| Topic | Choice |
+|-------|--------|
+| GitHub for reports | HTTP client in `gitreport` (Phase 5). Mutating `gh pr create` / `gh release create` stay in command docs until optional Phase 5b. |
+| Tokens | Order: `GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, `~/.config/gh/hosts.yml`, optional `gh auth token`. No second login flow in v1. |
+| Command names | Skills/commands target `toolkit …`, not `*_sum.sh`. Shims preserve old paths until Phase 6 doc sweep. |
+| `cuse` / `db-query` | Separate binaries; see [combining-binaries.md](combining-binaries.md). |
+| Config | `catalog.json` is canonical for Go (`link` / `copy` via `"mode"`). Bash still writes `install-manifest.json` + `projects.registry` until Phase 6. |
+| CLI flags | `toolkit install` has **no flags**; edit `catalog.json` instead. Bash `install.sh` keeps legacy flags until Phase 6. `toolkit.toml` deferred. |
+| Windows | Git Bash / WSL curl stub; document `go install` for Go users. No MSI in this work. |
+| Cutover | Dual-run until parity; then shims or delete bash in the same change as command/skill updates. |
+
+## Constraints
+
+1. **Curl entrypoint** (unchanged URL) until Phase 6 stub:
+   ```bash
+   sh -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/main/install.sh)"
+   ```
+2. **Layout:** `~/.cursor/` paths stay compatible with today’s installs.
+3. **Platforms:** macOS, Linux, Windows via Git Bash / WSL / MSYS.
+4. **Curl users** do not need Go, Mage, or Make on the install path.
+5. **Link-mode contributors:** edit clone → rebuild `cuse` / `db-query` → symlinks on PATH still update.
 
 ## Config model
 
-| Data | Today | Target |
-|------|--------|--------|
-| Rule stacks / detect files | `rules/manifest.sh` (sourced) | Baked into `DefaultManifest()` in `cmd/toolkit/catalog.go` (keep JSON/sh for bash until Phase 3) |
-| Install snapshot + projects | `install-manifest.json` + `projects.registry` | `catalog.json` is canonical for Go. Bash still writes the two original files; `install.sh` creates `catalog.json` when missing via `migrate-to-catalog.sh` |
-| Secrets / env | optional `.env` next to binaries | unchanged; do not put tokens in these files |
+| Data | Bash (dual-run) | Go (`toolkit`) |
+|------|-----------------|----------------|
+| Rule stacks | `rules/manifest.sh` + `manifest.json` | `catalog.DefaultManifest()`; keep JSON/sh for bash until Phase 6 |
+| Install + projects | `install-manifest.json`, `projects.registry` | `catalog.json` only |
+| Secrets | `.env` next to binaries | unchanged; never store tokens in catalog files |
 
-JSON is the right store: one install snapshot and a short project list do not benefit from SQLite, and you can inspect or patch them without `sqlite3`. Edit `catalog.json` `mode` (`link`/`copy`) to change install mode; Go never parses the legacy manifest/registry.
+`install.sh` runs `migrate-to-catalog.sh` when `catalog.json` is missing. Edit `"mode"` in `catalog.json` to switch link vs copy.
 
-`rules/manifest.json` stays in git during dual-run so stack edits remain reviewable PRs alongside the baked-in Go catalog.
+## End state (Phase 6)
 
-## What this does not do
+```text
+End user (no Go):
+  curl install.sh  →  download toolkit  →  toolkit install
+  toolkit pr | review | release | branch | rules …
+
+Contributor (clone):
+  toolkit install          # link when mode empty + local clone
+  make cuse db-query       # unchanged modules
+```
+
+`install.sh` becomes platform detect, download, checksum, `exec toolkit install`.
+
+## Out of scope
 
 - Mage targets
-- Merging `cuse` / `db-query` into `toolkit` (see [combining-binaries.md](combining-binaries.md))
-- Replacing `gh pr create` / `gh release create` in agent commands (optional after Phase 5)
-- Auto-update daemons; [`../autoupdate.md`](../autoupdate.md) is partly superseded because helpers become one binary instead of new `scripts/*.sh` files
-
-## Status (as of 2026-11-24)
-
-Verified against branch `go-toolkit`. Issue docs previously had acceptance checked off that the tree does not support; those are corrected in each phase file.
-
-| Phase | Status | Notes |
-|-------|--------|-------|
-| 0 | **Done** | Stub CLI, dedicated module, CI + Make, [test-matrix.md](test-matrix.md) |
-| 1 | **Done** | `catalog.go` in `main`: baked-in `DefaultManifest`, `catalog.json` Load/Save, `migrate-to-catalog.sh`, trial tests |
-| 2 | **Done** | `internal/install` flagless/catalog-driven install; dual-run `--use-go` + ensure catalog; rule sync warned/skipped until Phase 3 |
-| 3–6 | Not started | — |
-
-**Next step:** [Phase 3](phase-03-rules.md) — `toolkit rules` replaces `install-rules.sh`.
-
-## Implementation order
-
-| Phase | Outcome | Docs | Status |
-|-------|---------|------|--------|
-| 0 | Test matrix, `cmd/toolkit` stub, module layout | [phase-00-baseline.md](phase-00-baseline.md), [test-matrix.md](test-matrix.md) | Done |
-| 1 | Baked-in catalog, `catalog.json` state, bash migrate script | [phase-01-cli-and-config.md](phase-01-cli-and-config.md) | Done |
-| 2 | `toolkit install` / `check` / `uninstall` / `attribution` (catalog-driven; rule sync skipped until Phase 3) | [phase-02-install.md](phase-02-install.md) | Done |
-| 3 | `toolkit rules` replaces `install-rules.sh` logic | [phase-03-rules.md](phase-03-rules.md) | Not started |
-| 4 | `review`, then `pr` / `release` / `branch` (GitHub still via `gh` if needed) | [phase-04-git-helpers.md](phase-04-git-helpers.md) | Not started |
-| 5 | GitHub HTTP API + shared token resolver; drop `gh`/`jq` for reports | [phase-05-github-api.md](phase-05-github-api.md) | Not started |
-| 6 | Thin `install.sh`, `go install`, shims or delete bash, update commands/skills | [phase-06-cutover.md](phase-06-cutover.md) | Not started |
+- Merging `cuse` / `db-query` into `toolkit`
+- Replacing `gh pr create` / `gh release create` in agent commands (optional later)
+- Auto-update daemons — [../autoupdate.md](../autoupdate.md) is partly superseded once helpers live in one binary
 
 ## Related
 
-- [`../autoupdate.md`](../autoupdate.md) — live `scripts/` symlink; less important once helpers are `toolkit` subcommands
-- [`../gh_branch_cleanup.md`](../gh_branch_cleanup.md) — `branch_sum.sh` behavior to preserve in `toolkit branch`
+- [test-matrix.md](test-matrix.md) — install and helper scenarios (some rows lag Phase 3+; update as cutover nears)
+- [../autoupdate.md](../autoupdate.md)
+- [../gh_branch_cleanup.md](../gh_branch_cleanup.md) — behavior to preserve in `toolkit branch`

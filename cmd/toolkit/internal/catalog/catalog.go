@@ -48,7 +48,11 @@ type Project struct {
 // DefaultManifest is the baked-in rule-stack catalog.
 // Keep in sync with rules/manifest.json and rules/manifest.sh.
 var DefaultManifest = Manifest{
-	OrgRules: []string{"agent-behavior.mdc"},
+	OrgRules: []string{
+		"agent-behavior.mdc",
+		"docs.mdc",
+		"drawio.mdc",
+	},
 	Stacks: map[string]Stack{
 		"go": {
 			Detect: []string{"go.mod", "go.work"},
@@ -57,6 +61,10 @@ var DefaultManifest = Manifest{
 				"go-testing.mdc",
 				"go-project-structure.md",
 			},
+		},
+		"bruno": {
+			Detect: []string{"bruno", "bruno.json", "collection.bru"},
+			Rules:  []string{"bruno.mdc"},
 		},
 	},
 }

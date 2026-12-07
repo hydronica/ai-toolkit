@@ -1,6 +1,8 @@
 {
   "org_rules": [
-    "agent-behavior.mdc"
+    "agent-behavior.mdc",
+    "docs.mdc",
+    "drawio.mdc"
   ],
   "stacks": {
     "go": {
@@ -12,6 +14,16 @@
         "go-standards.mdc",
         "go-testing.mdc",
         "go-project-structure.md"
+      ]
+    },
+    "bruno": {
+      "detect": [
+        "bruno",
+        "bruno.json",
+        "collection.bru"
+      ],
+      "rules": [
+        "bruno.mdc"
       ]
     }
   }

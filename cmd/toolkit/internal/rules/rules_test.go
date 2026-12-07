@@ -38,7 +38,10 @@ func TestSelectAuto(t *testing.T) {
 		return SelectAuto(dir, catalog.DefaultManifest), nil
 	}
 	goSelection := Selection{
-		Rules:  []string{"agent-behavior.mdc", "go-standards.mdc", "go-testing.mdc", "go-project-structure.md"},
+		Rules: []string{
+			"agent-behavior.mdc", "docs.mdc", "drawio.mdc",
+			"go-standards.mdc", "go-testing.mdc", "go-project-structure.md",
+		},
 		Stacks: []string{"go"},
 	}
 	cases := trial.Cases[input, Selection]{
@@ -52,7 +55,7 @@ func TestSelectAuto(t *testing.T) {
 		},
 		"empty project selects org rules only": {
 			Input:    input{},
-			Expected: Selection{Rules: []string{"agent-behavior.mdc"}},
+			Expected: Selection{Rules: []string{"agent-behavior.mdc", "docs.mdc", "drawio.mdc"}},
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
@@ -76,7 +79,8 @@ func TestInstall(t *testing.T) {
 			return "", err
 		}
 		for _, name := range []string{
-			"agent-behavior.mdc", "go-standards.mdc", "go-testing.mdc", "go-project-structure.md", "manifest.sh",
+			"agent-behavior.mdc", "docs.mdc", "drawio.mdc",
+			"go-standards.mdc", "go-testing.mdc", "go-project-structure.md", "manifest.sh",
 		} {
 			if err := os.WriteFile(filepath.Join(sourceDir, name), []byte("x\n"), 0o644); err != nil {
 				return "", err
@@ -137,6 +141,8 @@ Stacks:  go
 Mode:    link
 Rules:
   - agent-behavior.mdc
+  - docs.mdc
+  - drawio.mdc
   - go-standards.mdc
   - go-testing.mdc
   - go-project-structure.md`,
@@ -147,11 +153,15 @@ Rules:
 Stacks:  (none detected — org rules only)
 Mode:    copy
 Rules:
-  - agent-behavior.mdc`,
+  - agent-behavior.mdc
+  - docs.mdc
+  - drawio.mdc`,
 		},
 		"copy install on Go project": {
 			Input: input{Mode: "copy", GoProject: true},
 			Expected: `agent-behavior.mdc: file
+docs.mdc: file
+drawio.mdc: file
 go-project-structure.md: file
 go-standards.mdc: file
 go-testing.mdc: file
@@ -160,6 +170,8 @@ registered=1`,
 		"empty mode links local sources": {
 			Input: input{GoProject: true},
 			Expected: `agent-behavior.mdc: link
+docs.mdc: link
+drawio.mdc: link
 go-project-structure.md: link
 go-standards.mdc: link
 go-testing.mdc: link
@@ -187,7 +199,7 @@ func TestSyncAll(t *testing.T) {
 		if err := os.MkdirAll(sourceDir, 0o755); err != nil {
 			return "", err
 		}
-		for _, name := range []string{"agent-behavior.mdc", "manifest.sh"} {
+		for _, name := range []string{"agent-behavior.mdc", "docs.mdc", "drawio.mdc", "manifest.sh"} {
 			if err := os.WriteFile(filepath.Join(sourceDir, name), []byte("x\n"), 0o644); err != nil {
 				return "", err
 			}
@@ -223,7 +235,7 @@ func TestSyncAll(t *testing.T) {
 	cases := trial.Cases[input, string]{
 		"reinstalls registered project": {
 			Input:    input{},
-			Expected: "Sync summary: updated=1 skipped=0 failed=0 rules=1",
+			Expected: "Sync summary: updated=1 skipped=0 failed=0 rules=3",
 		},
 		"skips missing project": {
 			Input:    input{MissingProject: true},
