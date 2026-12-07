@@ -11,7 +11,7 @@ Verified dual-run is done. Users curl the same URL. Contributors can `go install
 - `install.sh` shrinks to a download/exec stub (no logic left).
 - `scripts/*.sh` CLIs become shims or are removed.
 - `rules/manifest.sh` is removed once `rules/manifest.json` is the sole catalog (and CONTRIBUTING is updated to drop the dual-maintain step).
-- `cmd/toolkit/` keeps its layout: `main.go` plus `internal/{config,install,rules,gitreport,github}`. No new packages are added for cutover.
+- `cmd/toolkit/` keeps its layout: `main.go` plus `internal/{config,install,rules,gitreport}` (GitHub client in `gitreport/client.go`). No new packages are added for cutover.
 
 ## In scope
 

@@ -91,30 +91,51 @@ Link or copy comes from the global "mode" in catalog.json.
 const reviewHelp = `toolkit review — local review summary
 
 Usage:
-  toolkit review [flags]
+  toolkit review [--base <ref>] [--scope branch|uncommitted] [--no-fetch]
 `
 
 const prHelp = `toolkit pr — PR context summary
 
 Usage:
-  toolkit pr [flags]
+  toolkit pr [--base <ref>] [--no-fetch]
 `
 
 const releaseHelp = `toolkit release — release / tag context
 
 Usage:
-  toolkit release [flags]
+  toolkit release [--pre-release <suffix>] [--no-fetch]
 `
 
 const branchHelp = `toolkit branch — branch audit
 
 Usage:
-  toolkit branch [flags]
+  toolkit branch [--remote <name>] [--repo <owner/repo>] [--base <ref>]
+                 [--keep-pattern <glob>]... [--min-score N] [--scope remote|local|both]
+                 [--json] [--no-fetch]
 `
 
 type options struct{}
 
 func main() {
+	args := os.Args[1:]
+	for _, a := range args {
+		switch a {
+		case "-v", "-version":
+			fmt.Println(version)
+			return
+		case "-h", "-help":
+			fmt.Fprint(os.Stderr, rootHelp)
+			return
+		}
+	}
+	if len(args) > 0 && commandHasSubFlags(args[0]) {
+		if err := run(args); err != nil {
+			log.Println(err)
+			fmt.Println(rootHelp)
+			os.Exit(1)
+		}
+		return
+	}
 	g := goconfig.New(&options{}).
 		Version(version).
 		Description(rootHelp).
@@ -124,6 +145,16 @@ func main() {
 		log.Println(err)
 		fmt.Println(rootHelp)
 		os.Exit(1)
+	}
+}
+
+// commandHasSubFlags lists commands whose flags must not be parsed by the root go-config FlagSet.
+func commandHasSubFlags(cmd string) bool {
+	switch cmd {
+	case "review", "pr", "release", "branch", "rules", "uninstall":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -346,8 +377,3 @@ func runRulesPurge(rest []string, toolkitDir string) error {
 	return rules.Purge(toolkitDir, fs.Arg(0))
 }
 
-func runReport(name string, rest []string, description string) error {
-	return notImplemented
-}
-
-var notImplemented = fmt.Errorf("Not implemented")

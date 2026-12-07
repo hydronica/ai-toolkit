@@ -12,13 +12,16 @@ One package for the git-side logic, with one file per report only if a report gr
 
 ```text
 cmd/toolkit/internal/gitreport/
-  gitreport.go       # worktree root, fetch/prune, merge-base, fork vs origin
+  client.go          # GitHub REST/GraphQL Client, token resolver (see Phase 5)
+  git.go             # Git wrapper, remotes, fetch, base ref
+  gitreport.go       # Printer, shared helpers
+  review|pr|release|branch.go
   gitreport_test.go  # trial rows per report section
 ```
 
 Each report's entrypoint (`Review`, `PR`, `Release`, `Branch`) is a single exported func that `main.go` calls. Keep `main.go` as dispatch only. Do not add a `reports/` tree of kind-split packages.
 
-`gh` access is a boundary. Define a minimal interface **in `gitreport`** (the consumer), e.g. `type ghRunner interface { Run(args ...string) ([]byte, error) }`, only when a test needs a fake; prefer a stub that skips GitHub sections when `gh` is absent.
+GitHub metadata uses `*gitreport.Client` in the same package; skip GitHub sections when `NewClient()` returns nil (no token).
 
 ## Command mapping
 
@@ -42,7 +45,7 @@ Flags stay equivalent (`--base`, `--no-fetch`, `--scope`, `--json`, `--pre-relea
 
 - Native GitHub HTTP (Phase 5)
 - Replacing `gh pr create` / `gh release create` in `commands/*.md`
-- Deleting the bash scripts (optional exec-shims: `pr_sum.sh` → `exec toolkit pr "$@"`)
+- Deleting the bash script paths (done via exec shims: stderr deprecation + `exec toolkit <subcmd>`)
 
 ## Dual-run
 
@@ -57,9 +60,9 @@ Each row is a **`trial` case** with golden output or key facts.
 - [ ] `toolkit branch --json` is valid JSON with the same keys as `branch_sum.sh`.
 - [ ] No `jq` on PATH required for JSON output.
 
-## Status (as of 2026-11-24)
+## Status (as of 2026-12-02)
 
-**Not started.** Helper subcommands are stubs (`Not implemented`). `cmd/toolkit/internal/gitreport/` does not exist yet.
+**In progress.** `cmd/toolkit/internal/gitreport/` implements `Review`, `PR`, `Release`, and `Branch`; `main_report.go` wires flags. Bash scripts remain the documented path until Phase 6.
 
 ## Test plan
 

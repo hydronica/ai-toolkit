@@ -7,7 +7,7 @@ alwaysApply: false
 
 Prefer **explicit errors**, **synchronous APIs** unless concurrency is intrinsic, **small consumer-defined interfaces**, **concrete return types**, **`context.Context` as the first parameter** when cancellation/deadlines apply, and **feature-oriented packages** (`internal/` for unstable implementation).
 
-**File layout:** while a package has one primary `.go` file, keep it until ~600+ lines, then split by type (struct + methods stay in the same file). That line threshold is only for that first split—not a reason to further split files once the package is multi-file. Never split a type across files; if one outgrows the package, move it to a subpackage. See **`go-project-structure.md`**.
+**File layout:** one primary `.go` file per package until it is **~1000 lines** (or build tags / generated files require another file). Do not add files for organization before then. When you split, split by **type**—struct and all its methods together. ~1000 lines means you *may* split, not that you must; it is not a reason to keep splitting once the package is multi-file. Never split a type across files; move an oversized type to a subpackage. See **`go-project-structure.md`**.
 
 **Planning:** for behavior changes, API changes, or bug fixes, read **`go-testing.mdc`** (planning + bug-fix test checklist) and map regressions to tests before implementation — **before** writing test code, not after.
 
@@ -85,6 +85,14 @@ Go has one loop keyword, `for`. Pick the form by what you iterate over:
 - Use directional channels (`chan<- T`, `<-chan T`) in function signatures.
 - Remember `select` without `default` blocks; with `default` it is non-blocking.
 
+### Nil-safe receivers
+
+Optional **clients** and **service structs** (`*Client`, `*Store`, …) are often nil when a dependency is missing. **Pointer-receiver methods must not panic** when the receiver is nil:
+
+- Guard at entry: `if r == nil { … }` before reading receiver fields or calling other pointer-receiver methods on the same value.
+- Return the method’s usual shape—zero value plus a clear error, or a documented no-op—not `panic`.
+- When `New…` may return `(*T)(nil)` without error, every exported method on `*T` must tolerate nil the same way.
+
 ## Decision tree
 
 ### Pointer receiver?
@@ -94,6 +102,12 @@ Go has one loop keyword, `for`. Pick the form by what you iterate over:
 3. Large hot receiver (measured) → pointer  
 4. Other methods already pointer → pointer (stay consistent)  
 5. Else → value for tiny immutable reads  
+
+### Nil receiver on method?
+
+1. Type may be nil in normal use (optional client, absent token, lazy dependency) → guard at every `*T` method entry; return error or documented no-op—**never panic**  
+2. Nil would be a caller bug but `*T` still flows from optional wiring → same guard on exported methods  
+3. Unexported helper on `*T` → assume non-nil only after the exported method that calls it has guarded  
 
 ### Error vs panic?
 
@@ -187,7 +201,7 @@ Go has one loop keyword, `for`. Pick the form by what you iterate over:
 4. Errors are values—handle deliberately  
 5. Synchronous defaults—caller adds concurrency  
 6. Interfaces belong where they are consumed  
-7. Zero values should be safe whenever practical  
+7. Zero values should be safe whenever practical; nil optional receivers must not panic in methods  
 
 ## Sources
 
