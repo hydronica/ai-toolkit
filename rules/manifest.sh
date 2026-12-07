@@ -6,6 +6,7 @@
 
 ORG_RULES=(
   agent-behavior.mdc
+  docs.mdc
   drawio.mdc
 )
 

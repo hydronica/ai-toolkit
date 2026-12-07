@@ -1,0 +1,181 @@
+---
+description: Documentation style for markdown files—voice, organization, clarity, and code examples.
+globs: "**/*.md"
+alwaysApply: false
+---
+# Documentation style
+
+Guidelines for README files and technical documentation—voice, organization, and clarity.
+
+## Voice
+
+Use **direct, declarative prose**. Write for developers who want to use the code, not read about it.
+
+- **Present tense, active voice**: "Parse converts input to a struct" not "Parse will convert" or "Input is converted."
+- **Second person for instructions**: "Use the `name` tag to set the field" not "One can use..."
+- **Imperative for actions**: "Install with `go get`" or "Run `npm install`" not "You should install with..."
+- **Skip filler words**: "Supports arrays" not "This library provides support for arrays."
+- **No marketing language**: Avoid "powerful", "elegant", "easy-to-use", "simple yet powerful."
+
+### Anti-patterns
+
+| Weak | Strong |
+|------|--------|
+| "This library allows you to..." | "Parse config files with..." |
+| "You can easily..." | Just show the code |
+| "In order to..." | "To..." |
+| "It should be noted that..." | State the fact directly |
+
+## Organization
+
+Structure README files from most useful to least useful—readers scan top-down and leave when they have what they need.
+
+### Recommended order
+
+1. **Title + one-line description** — what it does, not what it is
+2. **Badges** — build status, coverage, version (if applicable)
+3. **Install** — copy-paste command
+4. **Quick example** — minimal working code
+5. **Core concepts** — keywords, tags, configuration
+6. **Detailed features** — one section per feature, with examples
+7. **Known issues / limitations** — save readers time
+8. **Links** — API docs, related projects, license
+
+### Section headings
+
+- Use `##` for major sections, `###` for subsections
+- Keep headings short: "Configuration" not "How to configure the library"
+- Prefer noun phrases over verb phrases: "Installation" not "How to install"
+
+## Code examples
+
+Code is documentation. Text explains *why*; code shows *what* and *how*.
+
+### Principles
+
+- **Show before-and-after**: input → output makes behavior obvious
+- **Use realistic values**: `"alice@example.com"` beats `"foo"` and `"bar"`
+- **Keep examples minimal**: include only what demonstrates the feature
+- **Runnable is better**: readers copy-paste; broken examples break trust
+
+### Format
+
+Show input, operation, and output together:
+
+```
+// Input
+config := `{"name": "ferret", "color": "purple"}`
+
+// Usage
+var pet Pet
+Parse(config, &pet)
+
+// Result
+pet.Name  // "ferret"
+pet.Color // "purple"
+```
+
+### Multiple examples
+
+When showing progressive complexity:
+
+1. Start with the simplest working case
+2. Add one feature per example
+3. Label examples clearly: "Basic usage", "With options", "Error handling"
+
+## Lists and tables
+
+### Use bullet lists for
+
+- Features without parameters
+- Short items (one line each)
+- Unordered collections
+
+### Use tables for
+
+- Configuration options with types and defaults
+- API parameters and return values
+- Feature comparisons
+
+### Example: options table
+
+| Option | Purpose | Example |
+|--------|---------|---------|
+| `name` | Field mapping | `json:"user_name"` |
+| `default` | Fallback value | `default:"8080"` |
+| `required` | Fail if missing | `required:"true"` |
+| `format` | Parse format | `format:"2006-01-02"` |
+
+## Clarity guidelines
+
+### Sentence structure
+
+- **One idea per sentence**
+- **Front-load the important word**: "Arrays are passed as comma-separated values" not "Comma-separated values can be used to pass arrays"
+- **Avoid nested clauses**: break into two sentences
+
+### Definitions
+
+When introducing terms, define them inline or immediately after:
+
+> **handler** — function called when an event fires
+
+Or use a definition list pattern:
+
+- **middleware**: function that wraps a handler
+- **context**: request-scoped data passed through the chain
+
+### Links
+
+- Link on first mention of external concepts
+- Use descriptive link text: [Go modules](https://go.dev/ref/mod) not "click here"
+
+## Conciseness
+
+Every word should earn its place.
+
+### Remove
+
+- Introductory phrases: "It is important to note that..."
+- Hedging: "basically", "essentially", "actually"
+- Redundancy: "completely finished", "basic fundamentals"
+- Meta-commentary: "This section describes..."
+
+### Keep
+
+- Technical precision: exact types, parameter names
+- Caveats that affect usage
+- Version requirements when behavior differs
+
+### Length targets
+
+| Element | Target |
+|---------|--------|
+| One-line description | ≤15 words |
+| Section intro | ≤3 sentences |
+| Example setup | ≤5 lines of prose |
+| Total README | Scannable in <2 minutes |
+
+## Known issues section
+
+Include a "Known issues" or "Limitations" section when:
+
+- Behavior differs from expectations
+- Certain use cases are unsupported
+- Version compatibility affects features
+
+Keep it terse:
+
+> **Known issues:**
+> - Requires Go 1.18+ (generics)
+> - Windows paths not yet supported
+
+## Anti-patterns to avoid
+
+1. **Wall of text before code** — show usage first, explain later
+2. **Screenshots of code** — use actual code blocks
+3. **Outdated examples** — test examples in CI
+4. **Missing install instructions** — never assume readers know
+5. **Jargon without context** — define domain terms on first use
+6. **Changelog in README** — link to CHANGELOG.md instead
+7. **Badges overload** — 2–4 badges max; relevance over quantity
