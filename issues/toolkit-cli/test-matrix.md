@@ -3,9 +3,9 @@
 Manual and automated scenarios for bash today and `toolkit` as phases land.
 Keep this list in sync with the [overview README](README.md) command surface.
 
-Automated coverage today: [`scripts/test_install_layout.sh`](../../scripts/test_install_layout.sh) (legacy migration helpers) plus Go trials under `cmd/toolkit/internal/install`.
+Automated coverage today: [`scripts/test_install_layout.sh`](../../scripts/test_install_layout.sh) (legacy migration helpers), Go trials under `cmd/toolkit/internal/install`, and report trials in `cmd/toolkit/internal/gitreport`.
 
-**Status:** Phase 2 Go coverage for I1–I5, I7–I8, R4, U1–U2 (`cmd/toolkit/internal/install`). Go uses catalog `mode` (no install flags). I6 / R2–R3 remain **bash-only** until cutover / Phase 3. H* still Phase 4+.
+**Status:** Install I1–I5, I7–I8, R4, U1–U2 (`internal/install`). Rules R1 via `toolkit rules` / `install` sync (Phase 3). Reports H1–H4 covered by `gitreport_test.go` / `client_test.go` (Phase 4–5). I6 and R2–R3 remain **bash-only** on `./install.sh` until Phase 6.
 
 ## Install modes
 
@@ -24,9 +24,9 @@ Automated coverage today: [`scripts/test_install_layout.sh`](../../scripts/test_
 
 | # | Scenario | How to run | Expect |
 |---|----------|------------|--------|
-| R1 | Default sync | Install without `--no-sync-rules` | Registered projects get rule sync when install policy says so (bash; Go warns until Phase 3) |
-| R2 | **`--no-sync-rules`** | `./install.sh --no-sync-rules` | **Bash only** until Phase 3 / cutover |
-| R3 | **`--sync-rules`** | `./install.sh --sync-rules` | **Bash only** until Phase 3 / cutover |
+| R1 | Default sync | `./install.sh` or `toolkit install` without `--no-sync-rules` (bash) | Registered projects get rule sync via `toolkit rules` |
+| R2 | **`--no-sync-rules`** | `./install.sh --no-sync-rules` | **Bash only** until Phase 6 cutover |
+| R3 | **`--sync-rules`** | `./install.sh --sync-rules` | **Bash only** until Phase 6 cutover |
 | R4 | Attribution only | `./install.sh --check-attribution` or `toolkit attribution` | Prints CLI/IDE attribution status; no install |
 
 ## Uninstall
@@ -36,16 +36,16 @@ Automated coverage today: [`scripts/test_install_layout.sh`](../../scripts/test_
 | U1 | Global uninstall | `./uninstall.sh` | Removes global ai-toolkit paths under `~/.cursor/` |
 | U2 | Purge project rules | `./uninstall.sh --purge-project-rules` (or equivalent) | Also clears project rule installs tracked by the registry |
 
-## Helper reports (Phase 4+)
+## Helper reports
 
-These stay on bash until ported. Record expected inputs/outputs when locking `toolkit` parity.
+Prefer `toolkit …`; `scripts/*_sum.sh` are deprecation shims. Reports use a GitHub token (`GH_PAT` / env, or `gh auth token`), not the full `gh` CLI or `jq`.
 
-| # | Scenario | Bash today | Future CLI |
-|---|----------|------------|------------|
-| H1 | Local review | `scripts/review_sum.sh` | `toolkit review` |
-| H2 | PR context | `scripts/pr_sum.sh` (+ `gh`) | `toolkit pr` |
-| H3 | Release / tag context | `scripts/release_sum.sh` (+ `gh`) | `toolkit release` |
-| H4 | Branch audit | `scripts/branch_sum.sh` (+ `gh`, `jq`) | `toolkit branch` |
+| # | Scenario | CLI | Automated |
+|---|----------|-----|-----------|
+| H1 | Local review | `toolkit review` | `TestReview` |
+| H2 | PR context | `toolkit pr` | `TestPR` |
+| H3 | Release / tag context | `toolkit release` | `TestRelease_sections` |
+| H4 | Branch audit | `toolkit branch` (`--json` without jq) | `TestBranch` |
 
 ## Platform notes
 

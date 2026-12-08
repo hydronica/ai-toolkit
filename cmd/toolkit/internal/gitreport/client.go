@@ -11,11 +11,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
-
-	"gopkg.in/yaml.v2"
 )
 
 const DefaultAPIBase = "https://api.github.com"
@@ -35,8 +32,8 @@ type Client struct {
 
 // NewClient returns a client when ResolveToken finds a token, else nil.
 func NewClient() *Client {
-	tok, err := ResolveToken()
-	if err != nil || tok == "" {
+	tok := ResolveToken()
+	if tok == "" {
 		return nil
 	}
 	c := &Client{
@@ -56,20 +53,15 @@ func NewClientForTest(apiBase, token string) *Client {
 	}
 }
 
-// ResolveToken picks a token: GH_PAT, GH_TOKEN, GITHUB_TOKEN, gh hosts.yml, gh auth token.
-func ResolveToken() (string, error) {
+// ResolveToken picks a token: GH_PAT, GH_TOKEN, GITHUB_TOKEN, then gh auth token.
+// Returns "" when no token is configured (not an error).
+func ResolveToken() string {
 	for _, key := range []string{"GH_PAT", "GH_TOKEN", "GITHUB_TOKEN"} {
 		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-			return v, nil
+			return v
 		}
 	}
-	if t, err := tokenFromHostsYAML(); err == nil && t != "" {
-		return t, nil
-	}
-	if t := tokenFromGhCLI(); t != "" {
-		return t, nil
-	}
-	return "", errNoToken
+	return tokenFromGhCLI()
 }
 
 func tokenFromGhCLI() string {
@@ -81,58 +73,6 @@ func tokenFromGhCLI() string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
-}
-
-func tokenFromHostsYAML() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(home, ".config", "gh", "hosts.yml")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	var root map[string]any
-	if err := yaml.Unmarshal(data, &root); err != nil {
-		return "", err
-	}
-	host := root["github.com"]
-	return findOAuthToken(host), nil
-}
-
-func findOAuthToken(v any) string {
-	switch m := v.(type) {
-	case map[any]any:
-		if t, ok := m["oauth_token"].(string); ok && t != "" {
-			return t
-		}
-		if users, ok := m["users"]; ok {
-			if t := findOAuthToken(users); t != "" {
-				return t
-			}
-		}
-		for _, val := range m {
-			if t := findOAuthToken(val); t != "" {
-				return t
-			}
-		}
-	case map[string]any:
-		if t, ok := m["oauth_token"].(string); ok && t != "" {
-			return t
-		}
-		if users, ok := m["users"]; ok {
-			if t := findOAuthToken(users); t != "" {
-				return t
-			}
-		}
-		for _, val := range m {
-			if t := findOAuthToken(val); t != "" {
-				return t
-			}
-		}
-	}
-	return ""
 }
 
 // Ping checks GET /user. OK means the token works.

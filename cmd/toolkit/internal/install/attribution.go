@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/gitreport"
 )
 
 // --- Attribution ---
@@ -158,15 +160,18 @@ func printAttributionLine(w io.Writer, label string, s attrStatus, unknownHint s
 }
 
 func checkGH() {
-	if !commandExists("gh") {
-		fmt.Fprintln(os.Stdout, "GitHub CLI (gh) is not installed. pr_sum.sh, release_sum.sh, and branch_sum.sh require it.")
-		fmt.Fprintln(os.Stdout, "  Install: https://cli.github.com/")
-		fmt.Fprintln(os.Stdout, "  Then run: gh auth login")
-		return
-	}
-	if exec.Command("gh", "auth", "status").Run() != nil {
-		fmt.Fprintln(os.Stdout, "GitHub CLI is installed but not authenticated.")
-		fmt.Fprintln(os.Stdout, "  Run: gh auth login")
-		fmt.Fprintln(os.Stdout, "  Required for pr_sum.sh, release_sum.sh, and branch_sum.sh.")
+	switch {
+	case gitreport.ResolveToken() != "":
+		fmt.Fprintln(os.Stdout, "GitHub token: available for toolkit pr / release / branch (GH_PAT, GH_TOKEN, or GITHUB_TOKEN).")
+	case commandExists("gh"):
+		if exec.Command("gh", "auth", "status").Run() == nil {
+			fmt.Fprintln(os.Stdout, "GitHub token: available via gh auth login (toolkit reads the stored token).")
+		} else {
+			fmt.Fprintln(os.Stdout, "GitHub token: not found. Set GH_PAT, GH_TOKEN, or GITHUB_TOKEN; or run: gh auth login")
+			fmt.Fprintln(os.Stdout, "  toolkit pr / release / branch skip GitHub metadata without a token.")
+		}
+	default:
+		fmt.Fprintln(os.Stdout, "GitHub token: not found. Set GH_PAT, GH_TOKEN, or GITHUB_TOKEN for toolkit pr / release / branch.")
+		fmt.Fprintln(os.Stdout, "  Optional: install gh and run gh auth login (toolkit reuses the stored token).")
 	}
 }

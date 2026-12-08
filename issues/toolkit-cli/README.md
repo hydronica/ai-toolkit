@@ -12,11 +12,11 @@ Last verified: **2026-12-07** (branch `go-toolkit`).
 | [1 — catalog](phase-01-cli-and-config.md) | Done | `internal/catalog`, `catalog.json`, migrate script |
 | [2 — install](phase-02-install.md) | Done | Flagless `install` / `check` / `uninstall` / `attribution` |
 | [3 — rules](phase-03-rules.md) | Done | `toolkit rules`; install sync uses `internal/rules` |
-| [4 — git helpers](phase-04-git-helpers.md) | In progress | Reports implemented; golden parity tests still open |
-| [5 — GitHub API](phase-05-github-api.md) | Done (reports) | `gitreport.Client`; no `gh`/`jq` on report paths |
-| [6 — cutover](phase-06-cutover.md) | Not started | Thin `install.sh`, doc updates, delete duplicate bash |
+| [4 — git helpers](phase-04-git-helpers.md) | Done | Section/JSON `trial` tests in `gitreport_test.go` |
+| [5 — GitHub API](phase-05-github-api.md) | Done | `gitreport.Client` + `client_test.go` / httptest integration |
+| [6 — cutover](phase-06-cutover.md) | Not started | Thin `install.sh`, command docs, delete duplicate bash |
 
-**Next:** Finish Phase 4 acceptance trials, then Phase 6 (shims for `install-rules.sh` / full `install.sh` cutover are not done yet).
+**Next:** Phase 6 — thin `install.sh`, `install-rules.sh` shim, and command/skill doc sweep.
 
 ### What still runs bash
 
@@ -106,7 +106,7 @@ From [go-standards.mdc](../../rules/go-standards.mdc), [go-testing.mdc](../../ru
 | Topic | Choice |
 |-------|--------|
 | GitHub for reports | HTTP client in `gitreport` (Phase 5). Mutating `gh pr create` / `gh release create` stay in command docs until optional Phase 5b. |
-| Tokens | Order: `GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, `~/.config/gh/hosts.yml`, optional `gh auth token`. No second login flow in v1. |
+| Tokens | Order: `GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, then `gh auth token` when `gh` is on PATH. No second login flow in v1. |
 | Command names | Skills/commands target `toolkit …`, not `*_sum.sh`. Shims preserve old paths until Phase 6 doc sweep. |
 | `cuse` / `db-query` | Separate binaries; see [combining-binaries.md](combining-binaries.md). |
 | Config | `catalog.json` is canonical for Go (`link` / `copy` via `"mode"`). Bash still writes `install-manifest.json` + `projects.registry` until Phase 6. |

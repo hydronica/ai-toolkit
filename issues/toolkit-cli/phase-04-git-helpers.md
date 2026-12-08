@@ -55,14 +55,14 @@ Keep `scripts/*.sh` as the documented path in commands until Phase 6. Implementa
 
 Each row is a **`trial` case** with golden output or key facts.
 
-- [ ] `toolkit review` section set and key facts match `review_sum.sh` on a fixture repo.
-- [ ] `toolkit pr --no-fetch` runs without network when git data is local; `gh` used only where the script would.
-- [ ] `toolkit branch --json` is valid JSON with the same keys as `branch_sum.sh`.
-- [ ] No `jq` on PATH required for JSON output.
+- [x] `toolkit review` section set and key facts match `review_sum.sh` on a fixture repo (`TestReview`).
+- [x] `toolkit pr --no-fetch` runs without network when git data is local (`TestPR`).
+- [x] `toolkit branch --json` is valid JSON with the same keys as `branch_sum.sh` (`TestBranch`).
+- [x] No `jq` on PATH required for JSON output (`encoding/json` only).
 
-## Status (as of 2026-12-02)
+## Status (as of 2026-12-07)
 
-**In progress.** `cmd/toolkit/internal/gitreport/` implements `Review`, `PR`, `Release`, and `Branch`; `main_report.go` wires flags. Bash scripts remain the documented path until Phase 6.
+**Done.** Reports and `trial` section/JSON tests in `gitreport_test.go`. `scripts/*_sum.sh` are shims; command docs stay on bash paths until Phase 6.
 
 ## Test plan
 
