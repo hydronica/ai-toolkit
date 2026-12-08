@@ -1,12 +1,10 @@
-github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
-github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/go-sql-driver/mysql v1.5.0/go.mod h1:DCzpHaOWr8IXmIStZouvnhqoel9Qv2LBy8hT2VhHyBg=
 github.com/google/go-cmp v0.4.1/go.mod h1:v8dTdLbMG2kIc/vJvl+f65V22dbkXbowE6jgT/gNBxE=
 github.com/google/go-cmp v0.5.2/go.mod h1:v8dTdLbMG2kIc/vJvl+f65V22dbkXbowE6jgT/gNBxE=
 github.com/google/go-cmp v0.6.0 h1:ofyhxvXcZhMsU5ulbFiLKl/XBFqE1GSq7atu8tAmTRI=
 github.com/google/go-cmp v0.6.0/go.mod h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=
-github.com/hydronica/go-config v0.4.0 h1:uqf7fTpu5NvOVB9fZVHdK4p/6XrCR5ENKaYBBi+/k5o=
-github.com/hydronica/go-config v0.4.0/go.mod h1:S8wHDjEerVAbkKrHY8XR31hjQwry7o+ygvbviJ0/4Zk=
+github.com/hydronica/go-config v0.5.0 h1:mme5Bv30hDdrOGujzNZw7sFDu9fh2/2EqPKYRyNjhfY=
+github.com/hydronica/go-config v0.5.0/go.mod h1:er+i823ZuRK1vdeq+btSMmRaT5LfKbYgqAWamtFNfFc=
 github.com/hydronica/toml v0.5.0 h1:T/hYdVy/nS8qiNAR5J4Of7cnEi0hyXouxfa4E5ygcKk=
 github.com/hydronica/toml v0.5.0/go.mod h1:Q9+UHpFO5nQGzW1D6WWuWcBVE6MaCyxmuB8GWQeF8Pc=
 github.com/hydronica/trial v0.5.0/go.mod h1:sfQjkbZWzxECJphMWtdc508UcJhYUvnw6LlGYsniGCg=

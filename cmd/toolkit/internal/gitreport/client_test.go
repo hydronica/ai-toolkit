@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,41 +15,30 @@ func TestResolveToken(t *testing.T) {
 		GHPAT       string
 		GHToken     string
 		GithubToken string
-		HostsYAML   string
 	}
 	fn := func(in env) (string, error) {
 		t.Setenv("GH_PAT", in.GHPAT)
 		t.Setenv("GH_TOKEN", in.GHToken)
 		t.Setenv("GITHUB_TOKEN", in.GithubToken)
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		if in.HostsYAML != "" {
-			dir := filepath.Join(home, ".config", "gh")
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return "", err
-			}
-			if err := os.WriteFile(filepath.Join(dir, "hosts.yml"), []byte(in.HostsYAML), 0o600); err != nil {
-				return "", err
-			}
-		}
-		return ResolveToken()
+		t.Setenv("PATH", "/usr/bin:/bin")
+		return ResolveToken(), nil
 	}
 	cases := trial.Cases[env, string]{
-		"GH_PAT wins": {
-			Input:    env{GHPAT: "pat-env", HostsYAML: "github.com:\n  oauth_token: filetok\n"},
+		"GH_PAT wins over other env": {
+			Input:    env{GHPAT: "pat-env", GHToken: "gh-tok", GithubToken: "github-tok"},
 			Expected: "pat-env",
 		},
 		"GH_TOKEN over GITHUB_TOKEN": {
 			Input:    env{GHToken: "from-gh-token", GithubToken: "from-github-token"},
 			Expected: "from-gh-token",
 		},
-		"hosts.yml when env empty": {
-			Input:    env{HostsYAML: "github.com:\n  oauth_token: filetok\n"},
-			Expected: "filetok",
+		"GITHUB_TOKEN alone": {
+			Input:    env{GithubToken: "from-github-token"},
+			Expected: "from-github-token",
 		},
 		"none found": {
-			Input:       env{},
-			ExpectedErr: errNoToken,
+			Input:    env{},
+			Expected: "",
 		},
 	}
 	trial.New(fn, cases).SubTest(t)
@@ -73,33 +60,63 @@ func TestDefaultBranch(t *testing.T) {
 	}
 }
 
-func TestListPullRequests_limit(t *testing.T) {
-	call := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/repos/o/r/pulls") {
-			http.NotFound(w, r)
-			return
-		}
-		call++
-		perPage := 100
-		if p := r.URL.Query().Get("per_page"); p == "50" {
-			perPage = 50
-		}
-		var batch []map[string]any
-		for i := 0; i < perPage; i++ {
-			batch = append(batch, map[string]any{
-				"number": call*perPage + i, "state": "open", "updated_at": "2020-01-01T00:00:00Z",
-				"head": map[string]string{"ref": "b"}, "user": map[string]string{"login": "u"},
-			})
-		}
-		_ = json.NewEncoder(w).Encode(batch)
-	}))
-	defer srv.Close()
-	c := NewClientForTest(srv.URL, "tok")
-	prs, _, err := c.ListPullRequests("o/r", 50)
-	if err != nil || len(prs) != 50 {
-		t.Fatalf("ListPullRequests: %d %v", len(prs), err)
+func TestListPullRequests(t *testing.T) {
+	type input struct {
+		limit int
+		pages int
 	}
+	type result struct {
+		count     int
+		truncated bool
+	}
+	fn := func(in input) (result, error) {
+		page := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasPrefix(r.URL.Path, "/repos/o/r/pulls") {
+				http.NotFound(w, r)
+				return
+			}
+			page++
+			perPage := 100
+			if p := r.URL.Query().Get("per_page"); p == "50" {
+				perPage = 50
+			}
+			if page > in.pages {
+				_ = json.NewEncoder(w).Encode([]any{})
+				return
+			}
+			n := perPage
+			if page == 1 && in.limit == 50 {
+				n = 40 // partial page: not truncated
+			}
+			var batch []map[string]any
+			for i := 0; i < n; i++ {
+				batch = append(batch, map[string]any{
+					"number": page*perPage + i, "state": "open", "updated_at": "2020-01-01T00:00:00Z",
+					"head": map[string]string{"ref": "b"}, "user": map[string]string{"login": "u"},
+				})
+			}
+			_ = json.NewEncoder(w).Encode(batch)
+		}))
+		defer srv.Close()
+		c := NewClientForTest(srv.URL, "tok")
+		prs, truncated, err := c.ListPullRequests("o/r", in.limit)
+		if err != nil {
+			return result{}, err
+		}
+		return result{count: len(prs), truncated: truncated}, nil
+	}
+	cases := trial.Cases[input, result]{
+		"partial page below limit not truncated": {
+			Input:    input{limit: 50, pages: 2},
+			Expected: result{count: 40, truncated: false},
+		},
+		"truncated when limit hit on full page": {
+			Input:    input{limit: 500, pages: 6},
+			Expected: result{count: 500, truncated: true},
+		},
+	}
+	trial.New(fn, cases).SubTest(t)
 }
 
 func TestForkParent(t *testing.T) {
@@ -114,5 +131,27 @@ func TestForkParent(t *testing.T) {
 	parent, err := c.ForkParent("fork/repo")
 	if err != nil || parent != "parent/repo" {
 		t.Fatalf("ForkParent: %q %v", parent, err)
+	}
+}
+
+func TestPullRequestTemplateFilename(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/graphql" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"repository": map[string]any{
+					"pullRequestTemplates": []map[string]string{{"filename": "pull_request_template.md"}},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+	c := NewClientForTest(srv.URL, "tok")
+	got, err := c.PullRequestTemplateFilename("o", "r")
+	if err != nil || got != "pull_request_template.md" {
+		t.Fatalf("PullRequestTemplateFilename: %q %v", got, err)
 	}
 }

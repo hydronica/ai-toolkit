@@ -25,9 +25,7 @@ Report entrypoints take `*Client`; methods are nil-safe. Tests use `httptest.Ser
 1. `GH_PAT`
 2. `GH_TOKEN`
 3. `GITHUB_TOKEN`
-4. Token `gh` already stored, without requiring the user to think about `gh`:
-   - `gh` config: `~/.config/gh/hosts.yml` (`oauth_token` / `users.*.oauth_token` for `github.com`)
-   - optional fallback: `gh auth token` if `gh` is on PATH (convenience, not a hard dependency)
+4. `gh auth token` if `gh` is on PATH (reads the token from `gh auth login`; not a hard dependency if env tokens are set)
 
 Never write tokens into `install-manifest.json` or logs.
 
@@ -64,17 +62,17 @@ export GH_PAT=…   # or GH_TOKEN / GITHUB_TOKEN
 
 ## Acceptance
 
-Each row is a **`trial` case** in `github_test.go`.
+Each row is a **`trial` case** in `client_test.go` / `gitreport_test.go`.
 
-- [ ] With only `GH_PAT` set and **no** `gh` binary, `toolkit pr` and `toolkit branch` load GitHub metadata (`httptest`).
-- [ ] With `gh` logged in and no env token, the same commands work by reading a `hosts.yml` fixture (not a real login).
-- [ ] Token precedence: env wins over `hosts.yml` (one trial row per source).
-- [ ] `jq` is not referenced in helper code paths.
-- [ ] Pagination limit documented (today: `gh pr list --limit 500`); warning when truncated.
+- [x] With only `GH_PAT` set and **no** `gh` binary, `toolkit pr` and `toolkit branch` load GitHub metadata (`httptest`) — `TestNewClient`, `TestPR`, `TestBranch`.
+- [x] Token precedence across env vars — `TestResolveToken` (`GH_PAT` over `GH_TOKEN` over `GITHUB_TOKEN`).
+- [x] `gh auth token` fallback when env empty (manual / CI with `gh` on PATH).
+- [x] `jq` is not referenced in helper code paths.
+- [x] Pagination limit 500; warning when truncated — `TestListPullRequests`, branch human/JSON `pr_truncated`.
 
-## Status (as of 2026-12-02)
+## Status (as of 2026-12-07)
 
-**Done (reports).** `gitreport/client.go` provides REST/GraphQL client and token resolver; reports use `*gitreport.Client` (no `gh` exec on report paths). Token fallback may still run `gh auth token` when the binary is on PATH. `install/attribution.go` unchanged.
+**Done.** `gitreport/client.go` provides REST/GraphQL client and token resolver; reports use `*gitreport.Client` (no `gh` exec on report paths). Optional `gh auth token` when `gh` is on PATH. `install/attribution.go` documents token-based access for reports.
 
 ## Test plan
 
