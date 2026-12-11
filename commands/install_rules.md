@@ -1,28 +1,24 @@
-Install ai-toolkit Cursor rules into the **open project** at `.cursor/rules/ai-toolkit/`, filtered by detected language stacks (and org rules when defined in the manifest). Registers the project for automatic sync on future `install.sh` runs unless `--no-register` is passed.
+Install ai-toolkit Cursor rules into the **open project** at `.cursor/rules/ai-toolkit/`, filtered by detected language stacks and org rules from `DefaultManifest()` in the toolkit. Registers the project in `~/.cursor/ai-toolkit/catalog.json` for automatic sync on future `toolkit install` runs.
 
 ## Steps
 
-1. **Confirm the target project** is the workspace you intend (Git root of the open folder). If the user named a different directory, pass `--project <path>` to the script.
+1. **Confirm the target project** is the workspace you intend (Git root of the open folder). Pass the directory as the final argument when it is not the cwd: `toolkit rules install <path>`.
 
-2. **Run the install script** from the project (or with `--project`):
-   - Prefer: `bash "${HOME}/.cursor/ai-toolkit/install-rules.sh" --filter auto`
-   - If that path is missing, instruct the user to run `install.sh` from the ai-toolkit repo first.
-   - Use `--filter go`, `--filter bruno`, or another stack from `rules/manifest.sh` when the user asks for a specific pack, or when `--filter auto` detects no stacks.
-   - Use `--filter org` for org-wide rules only.
-   - Use `--filter all` to install every stack defined in the manifest.
-   - Use `--dry-run` first when the user wants to preview what would be installed.
-   - Add `--copy` to force a copy instead of symlinks (symlinks are the default when the source is local/canonical).
-   - Add `--no-register` when the user does not want the project tracked for automatic sync.
+2. **Run rules install** from the project (or with a path argument):
+   - Prefer: `toolkit rules install` (auto-detects stacks from `go.mod`, `bruno.json`, and similar markers)
+   - If `toolkit` is missing, instruct the user to run `install.sh` or `go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest` then `toolkit install`.
+   - Use `toolkit rules install --dry-run` when the user wants to preview what would be installed.
+   - Link vs copy comes from the global `"mode"` in `catalog.json` (empty mode links when the rules source is local).
 
 3. **Registry and multi-project commands** (when the user asks to manage or sync across projects):
-   - **List:** `install-rules.sh --list`
-   - **Sync all registered:** `install-rules.sh --sync-all` (also runs automatically after `install.sh` unless `--no-sync-rules`)
-   - **Unregister:** `install-rules.sh --unregister --project <path>` (rules on disk unchanged)
-   - **Purge one project:** `install-rules.sh --purge --project <path>`
-   - **Purge all registered:** `install-rules.sh --purge-all` (or `uninstall.sh --purge-project-rules` before global uninstall)
+   - **List:** `toolkit rules list`
+   - **Sync all registered:** `toolkit rules sync` (also runs automatically after `toolkit install` when assets change)
+   - **Unregister:** `toolkit rules unregister <project-dir>` (rules on disk unchanged)
+   - **Purge one project:** `toolkit rules purge <project-dir>`
+   - **Purge all registered:** `toolkit rules purge --purge-all` (or `toolkit uninstall --purge-project-rules` before global uninstall)
 
-4. **Interpret the script output**
-   - **Filter `auto`:** installs org rules (if any) plus stacks detected in the project (e.g. `go.mod` → Go rules). If no stack is detected and there are no org rules, the script exits with an error — tell the user and rerun with `--filter go` (or another stack) if appropriate.
+4. **Interpret the output**
+   - **Auto detection:** installs org rules plus stacks detected in the project. If no stack is detected and there are no org rules, the command errors — tell the user and discuss installing a specific stack via contributing docs (update `DefaultManifest()` for new stacks).
    - Report the installed file list and target path `.cursor/rules/ai-toolkit/`.
    - Remind the user to reload the workspace in Cursor and check **Customize → Rules**.
 
@@ -30,11 +26,6 @@ Install ai-toolkit Cursor rules into the **open project** at `.cursor/rules/ai-t
 
 ## Registry
 
-Stack and org membership is defined in `rules/manifest.sh` in the ai-toolkit repository. Registered projects are stored at `~/.cursor/ai-toolkit/projects.registry`:
+Stack and org membership is defined in `DefaultManifest()` in the ai-toolkit repository (`cmd/toolkit/internal/catalog/catalog.go`). Registered projects are stored in `~/.cursor/ai-toolkit/catalog.json` under `projects`.
 
-```text
-# columns: absolute_path|filter|mode
-/path/to/project|auto|link
-```
-
-When adding new language rules to the toolkit, update `manifest.sh`; do not hard-code file lists in this command.
+When adding new language rules to the toolkit, update `DefaultManifest()`; do not hard-code file lists in this command.

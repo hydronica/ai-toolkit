@@ -45,8 +45,7 @@ type Project struct {
 	Path string `json:"path"`
 }
 
-// DefaultManifest is the baked-in rule-stack catalog.
-// Keep in sync with rules/manifest.json and rules/manifest.sh.
+// DefaultManifest is the baked-in rule-stack catalog (source of truth for stacks).
 var DefaultManifest = Manifest{
 	OrgRules: []string{
 		"agent-behavior.mdc",

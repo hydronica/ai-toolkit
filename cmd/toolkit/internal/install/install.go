@@ -372,8 +372,6 @@ func assetsNeedRepair(sourceRoot, mode string) bool {
 				return true
 			}
 		}
-	} else if mode == "copy" && !fileExists(filepath.Join(binTarget(), "install-rules.sh")) {
-		return true
 	}
 	return false
 }

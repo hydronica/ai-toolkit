@@ -4,7 +4,7 @@ This document is for **human contributors** and for **AI assistants** asked to a
 
 Canonical product behavior for Cursor rules is described in the [Cursor Rules documentation](https://cursor.com/docs/rules). When writing rules, follow [Best practices](https://cursor.com/docs/rules#best-practices): short, actionable, scoped, composable, and reference real files instead of pasting large guides.
 
-**Consumers:** To wire `rules/` into a project, run [`scripts/install-rules.sh`](scripts/install-rules.sh) or use the **`install_rules`** command (see [README.md](README.md)); do not copy rule files by hand unless you have a one-off exception.
+**Consumers:** To wire `rules/` into a project, run `toolkit rules install` or use the **`install_rules`** command (see [README.md](README.md)); do not copy rule files by hand unless you have a one-off exception.
 
 For Cursor install paths, rule behavior, and known limitations, see [`docs/cursor.md`](docs/cursor.md). Use the [`docs/`](docs/) folder for additional platform-specific notes when authoring or troubleshooting assets.
 
@@ -49,10 +49,9 @@ Behavior is controlled by `alwaysApply`, `description`, and `globs` as described
 When you add rules for a new language or toolchain:
 
 1. Add `.mdc` (and optional companion `.md`) files under `rules/`.
-2. Update `DefaultManifest()` in [`cmd/toolkit/catalog.go`](cmd/toolkit/catalog.go) (toolkit source of truth):
+2. Update `DefaultManifest()` in [`cmd/toolkit/internal/catalog/catalog.go`](cmd/toolkit/internal/catalog/catalog.go) (source of truth):
    - Add a key under `Stacks` with `Detect` (project markers, e.g. `go.mod`) and `Rules` (filenames).
    - Org-wide rules belong in `OrgRules` only.
-3. Until Phase 3 of the toolkit CLI cutover, keep [`rules/manifest.json`](rules/manifest.json) and [`rules/manifest.sh`](rules/manifest.sh) in sync (`STACK_NAMES`, `STACK_<name>_DETECT`, `STACK_<name>_RULES`, `ORG_RULES`). CI fails if they disagree with `DefaultManifest()` (`go -C cmd/toolkit test .`).
 
 ### Example: file-scoped rule
 
