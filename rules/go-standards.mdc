@@ -52,6 +52,14 @@ When the choice is non-obvious, add a one-line comment explaining why discard is
 - Prefer early returns and guard clauses: handle errors and edge cases first, then the happy path at minimal indentation.
 - When logic branches repeatedly, extract a helper or `switch` on a discriminant instead of stacking `else if`.
 
+#### For loops
+
+Go has one loop keyword, `for`. Pick the form by what you iterate over:
+
+- **Collections** (slice, string, map, channel) → `for … range`.
+- **Index or counter** → `for init; cond; post`, e.g. `for i := 0; i < n; i++`. See **Index or counter loop?**.
+- `for _, v := range xs` **copies** each element. For large structs, index `xs[i]` or range over `[]*T`.
+
 ### Return values
 
 - Default shape: one primary value plus an optional `error` (e.g. `(T, error)` or `error` alone).
@@ -107,10 +115,35 @@ When the choice is non-obvious, add a one-line comment explaining why discard is
 
 ### New interface?
 
-1. Multiple real implementations appearing → maybe  
-2. “For testing only” alone → rarely—fake at boundary instead  
-3. Library exporting wide interfaces consumers did not ask for → avoid  
-4. Single concrete type forever → skip the interface  
+1. Multiple real implementations appearing → maybe
+2. “For testing only” alone → rarely—fake at boundary instead
+3. Library exporting wide interfaces consumers did not ask for → avoid
+4. Single concrete type forever → skip the interface
+
+### Function vs package-level var or const?
+
+1. Static value → package-level `var`, or `const` for scalars and strings. Do not rebuild the same value on every call.
+2. Depends on arguments or environment → function. A single-expression helper that only returns a fixed name or value → inline it or use a `const`.
+3. Mutable package `var` is shared state → keep it unexported or document that it must not change.
+
+### Function vs method?
+
+1. Uses or updates receiver data → method (name should not repeat the type).
+2. No receiver data, not a constructor → package-level function.
+
+### Struct creation (`New…` / `Default…`)?
+
+1. Fields from `const`s or obvious defaults only → composite literal at the call site. Do not add `NewT()` / `DefaultT()` that only returns `T{…}`.
+2. Fixed string lists → `const` array or several `const` strings; slice view without alloc → `constArray[:]`.
+3. Endpoints or `*http.Client` → literal per call site. Do not declare package-level URL or client `var`s only so tests can overwrite them. Pass the endpoint or client in as a parameter or field instead.
+4. `New…` when validation, env/config, I/O, or field logic a literal cannot express.
+5. Baked domain data synced with on-disk JSON → documented package `var`, not a factory.
+
+### Index or counter loop?
+
+1. Values from a collection → `for … range`.
+2. Regular index or counter → `for init; cond; post`.
+3. Body-only increment or `for { … break }` counter → refactor to (2).
 
 ### New helper?
 
@@ -122,9 +155,17 @@ When the choice is non-obvious, add a one-line comment explaining why discard is
 
 ### Optional value vs pointer?
 
-1. Zero is not a real domain value → value type (`time.Time.IsZero()`, `""`, `0`, empty slice)  
-2. Pointer has a purpose (unset vs real zero, mutate the caller's value, JSON `omitempty`) → pointer  
-3. Otherwise → value  
+1. Zero is not a real domain value → value type (`time.Time.IsZero()`, `""`, `0`, empty slice)
+2. Pointer has a purpose (unset vs real zero, mutate the caller's value, JSON `omitempty`) → pointer
+3. Otherwise → value
+
+### Maps keyed by an entity?
+
+1. Same key carries several related attributes → one `map[K]V` with a small struct `V`. Do not keep parallel maps that must stay in sync by hand.
+2. The map is the whole abstraction → use a named map type (`type ResolvedKeys map[string]Leaf`) and direct lookup (`keys[path].Flag`). Do not wrap it in a struct unless you need other fields or invariants.
+3. Do not add thin getters on a map type (`Get`, `FlagKey`). Export fields on `V`. Add a method only for real behavior such as validation or merging.
+4. Use domain keys (field path, ID) that callers can read. Keep opaque keys (reflect indices, `"0.1"`) internal to walking code.
+5. Reading a nil map is safe. Use `v, ok := m[k]` when presence matters.
 
 ## Philosophy (cheat sheet)
 
@@ -208,7 +249,3 @@ Compile-time restriction; use intentional equality logic.
 ### Nil slice append
 
 Appending to `nil` slice is idiomatic in Go.
-
-### Large values in range
-
-`for _, v := range bigValues` copies `v` each iteration—use indexes or slices of pointers for huge structs.
