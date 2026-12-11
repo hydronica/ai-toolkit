@@ -1,42 +1,12 @@
 package catalog
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/hydronica/trial"
 )
-
-func TestDefaultManifestMatchesJSON(t *testing.T) {
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := wd
-	for {
-		if _, err := os.Stat(filepath.Join(root, "rules", "manifest.json")); err == nil {
-			break
-		}
-		parent := filepath.Dir(root)
-		if parent == root {
-			t.Fatalf("rules/manifest.json not found walking up from %s", wd)
-		}
-		root = parent
-	}
-	data, err := os.ReadFile(filepath.Join(root, "rules", "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fromJSON Manifest
-	if err := json.Unmarshal(data, &fromJSON); err != nil {
-		t.Fatal(err)
-	}
-	if ok, diff := trial.Equal(DefaultManifest, fromJSON); !ok {
-		t.Fatalf("DefaultManifest drifted from rules/manifest.json:\n%s", diff)
-	}
-}
 
 func TestLoadState(t *testing.T) {
 	fn := func(content string) (State, error) {

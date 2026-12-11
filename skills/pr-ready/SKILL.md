@@ -19,13 +19,13 @@ Checks changes against `CONTRIBUTING.md`, `AGENTS.md`, and installed project rul
 2. **Choose diff scope**
    - Default: **branch changes** — committed range vs integration base plus staged and unstaged working tree.
    - **Uncommitted only** when the user asks to review dirty/local/working-tree changes.
-3. **Collect context** — run `review_sum.sh` from the repository under review:
-   - Prefer: `bash "${HOME}/.cursor/ai-toolkit/review_sum.sh"`
-   - From a clone of this repo before install: `bash scripts/review_sum.sh`
-   - If the script is missing, tell the user to run `install.sh` from ai-toolkit.
+3. **Collect context** — run `toolkit review` from the repository under review:
+   - Prefer: `toolkit review`
+   - From a clone of this repo before install: `go -C cmd/toolkit run . review`
+   - If `toolkit` is missing, tell the user to run `install.sh` from ai-toolkit.
    - Pass `--scope uncommitted` for uncommitted-only review.
    - Pass `--base <ref>` when the user names a specific integration branch.
-4. **Stop on empty diff** — if `review_sum.sh` reports zero changed files, say there is nothing to review and stop.
+4. **Stop on empty diff** — if `toolkit review` reports zero changed files, say there is nothing to review and stop.
 5. **Read policy docs** — read every path listed under **Policy documents** in full (not just the paths).
 6. **Read applicable rules** — read every file under **read for review** in full. When a hub rule references a companion file (for example `go-project-structure.md`), read that too.
 7. **Review the diff** — read changed files and enough surrounding context to judge correctness. Map each finding to a **source** (rule name, `CONTRIBUTING.md` section, or `AGENTS.md` heading).
@@ -82,7 +82,7 @@ Sort findings by severity (Blocker first, then Suggestion, then Nit).
 
 ## Edge cases
 
-- **Rules not installed** — `review_sum.sh` may list `~/.cursor/ai-toolkit/rules-source/` as fallback. Warn that project rules may be missing; suggest `install_rules`. Still review against the listed fallback files.
+- **Rules not installed** — `toolkit review` may list `~/.cursor/ai-toolkit/rules-source/` as fallback. Warn that project rules may be missing; suggest `install_rules`. Still review against the listed fallback files.
 - **Nested `AGENTS.md`** — include every `AGENTS.md` discovered along changed paths.
 - **Bug/security depth** — this skill checks standards and policy, not exhaustive bug hunting. If the user wants deeper passes, point them to Cursor's `/review` (Bugbot or Security Review).
 - **No auto-fix** — do not change code or rerun review unless the user explicitly asks.
@@ -92,17 +92,17 @@ Sort findings by severity (Blocker first, then Suggestion, then Nit).
 **Branch review (default):**
 
 ```bash
-bash "${HOME}/.cursor/ai-toolkit/review_sum.sh"
+toolkit review
 ```
 
 **Uncommitted changes only:**
 
 ```bash
-bash "${HOME}/.cursor/ai-toolkit/review_sum.sh" --scope uncommitted
+toolkit review --scope uncommitted
 ```
 
 **Custom base:**
 
 ```bash
-bash "${HOME}/.cursor/ai-toolkit/review_sum.sh" --base origin/develop
+toolkit review --base origin/develop
 ```

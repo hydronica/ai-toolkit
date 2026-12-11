@@ -11,11 +11,11 @@ How Cursor discovers and loads ai-toolkit assets — install paths, rules (proje
 | Skills | `~/.cursor/skills/ai-toolkit/` | Supported — Cursor scans user-level skill directories |
 | Commands | `~/.cursor/commands/ai-toolkit/` | Supported — Cursor scans user-level command directories |
 | Agents | `~/.cursor/agents/ai-toolkit/` | Supported at user level |
-| Scripts | `~/.cursor/ai-toolkit/` | Shell helpers (e.g. `install-rules.sh`) |
+| Toolkit CLI | `~/.cursor/ai-toolkit/toolkit` | `install`, `rules`, `pr`, `review`, `release`, `branch` |
 | User rules | **Settings → Rules → User Rules** (UI) | Not installed by `install.sh` — see [Where user rules are stored](#where-user-rules-are-stored) |
 | Project rules | *(per project)* | **Project-scoped** `.mdc` — see below |
 
-Skills and commands work globally after `install.sh`. **Project rules** are installed per repo with `install-rules.sh` or the **`install_rules`** command.
+Skills and commands work globally after `install.sh` / `toolkit install`. **Project rules** are installed per repo with `toolkit rules install` or the **`install_rules`** command.
 
 ## Where user rules are stored
 
@@ -79,36 +79,28 @@ Cursor supports three rule sources ([Rules docs](https://cursor.com/docs/rules))
 
 ```bash
 # From your project directory (auto-detect stacks; registers project for sync):
-~/.cursor/ai-toolkit/install-rules.sh --filter auto
-
-# Explicit Go stack:
-~/.cursor/ai-toolkit/install-rules.sh --filter go
+toolkit rules install
 
 # Preview only:
-~/.cursor/ai-toolkit/install-rules.sh --filter auto --dry-run
+toolkit rules install --dry-run
 
 # List or sync all registered projects:
-~/.cursor/ai-toolkit/install-rules.sh --list
-~/.cursor/ai-toolkit/install-rules.sh --sync-all
+toolkit rules list
+toolkit rules sync
 ```
 
-Re-running **`install.sh`** updates `~/.cursor/ai-toolkit/rules-source/` and syncs all registered projects by default (`--no-sync-rules` to skip).
+Re-running **`toolkit install`** updates `~/.cursor/ai-toolkit/rules-source/` and syncs all registered projects when assets change.
 
-**Registry** — `~/.cursor/ai-toolkit/projects.registry` (pipe-delimited, one project per line):
-
-```text
-# columns: absolute_path|filter|mode
-/Users/jane/code/api-service|auto|link
-```
+**Registry** — `~/.cursor/ai-toolkit/catalog.json` (`projects` array). Legacy `projects.registry` is imported once when `catalog.json` is missing ([jq](https://jqlang.org/) required for that migration).
 
 Or invoke the **`install_rules`** command in Agent chat ([`commands/install_rules.md`](../commands/install_rules.md)).
 
-Rules are installed to `<project>/.cursor/rules/ai-toolkit/`. Which files are included is controlled by [`rules/manifest.sh`](../rules/manifest.sh):
+Rules are installed to `<project>/.cursor/rules/ai-toolkit/`. Which files are included is controlled by `DefaultManifest()` in [`cmd/toolkit/internal/catalog/catalog.go`](../cmd/toolkit/internal/catalog/catalog.go):
 
-- **ORG_RULES** — always installed (for example `agent-behavior.mdc`, `docs.mdc`, `drawio.mdc`)
-- **STACK_NAMES** plus **STACK_\<name\>_DETECT** and **STACK_\<name\>_RULES** per stack (for example Go, Bruno)
+- **OrgRules** — always installed (for example `agent-behavior.mdc`, `docs.mdc`, `drawio.mdc`)
+- **Stacks** — each stack has `detect` markers and a `rules` file list (for example Go, Bruno)
 
-Add new language packs by extending `manifest.sh` and adding rule files under `rules/`. User-level rules are pasted into **Settings → User Rules** — see [README — Suggested user rules](../README.md#suggested-user-rules).
+Add new language packs by updating `DefaultManifest()` and adding rule files under `rules/`. User-level rules are pasted into **Settings → User Rules** — see [README — Suggested user rules](../README.md#suggested-user-rules).
 
 **Alternative — Remote rule (GitHub) import**
 
@@ -158,14 +150,14 @@ Team Rules → Project Rules → User Rules ([Team Rules](https://cursor.com/doc
 | Path | Purpose |
 |------|---------|
 | `~/.cursor/ai-toolkit/rules-source/` | Canonical rules copy/symlink updated by `install.sh` |
-| `~/.cursor/ai-toolkit/projects.registry` | Registered projects (`path\|filter\|mode`) |
+| `~/.cursor/ai-toolkit/catalog.json` | Install snapshot and registered projects |
 | `<project>/.cursor/rules/ai-toolkit/` | Installed rules per project |
 
-- **Register:** default on `install-rules.sh` install; use `--no-register` to opt out.
-- **Sync:** `install.sh` runs `--sync-all` after updating rules-source (unless `--no-sync-rules`).
-- **Unregister:** `install-rules.sh --unregister --project <dir>` (files stay on disk).
-- **Purge:** `install-rules.sh --purge --project <dir>` or `--purge-all`.
-- **Uninstall:** `uninstall.sh` removes global toolkit files; add `--purge-project-rules` to remove project rules too. Default uninstall leaves link-mode symlinks dangling once `rules-source/` is gone.
+- **Register:** default on `toolkit rules install`.
+- **Sync:** `toolkit install` runs rule sync when assets change.
+- **Unregister:** `toolkit rules unregister <dir>` (files stay on disk).
+- **Purge:** `toolkit rules purge <dir>` or `toolkit rules purge --purge-all`.
+- **Uninstall:** `toolkit uninstall` (or `uninstall.sh`) removes global toolkit files; add `--purge-project-rules` to remove project rules too. Default uninstall leaves link-mode symlinks dangling once `rules-source/` is gone.
 
 ## Verifying rules are active
 

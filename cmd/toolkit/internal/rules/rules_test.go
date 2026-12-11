@@ -80,7 +80,7 @@ func TestInstall(t *testing.T) {
 		}
 		for _, name := range []string{
 			"agent-behavior.mdc", "docs.mdc", "drawio.mdc",
-			"go-standards.mdc", "go-testing.mdc", "go-project-structure.md", "manifest.sh",
+			"go-standards.mdc", "go-testing.mdc", "go-project-structure.md",
 		} {
 			if err := os.WriteFile(filepath.Join(sourceDir, name), []byte("x\n"), 0o644); err != nil {
 				return "", err
@@ -199,7 +199,7 @@ func TestSyncAll(t *testing.T) {
 		if err := os.MkdirAll(sourceDir, 0o755); err != nil {
 			return "", err
 		}
-		for _, name := range []string{"agent-behavior.mdc", "docs.mdc", "drawio.mdc", "manifest.sh"} {
+		for _, name := range []string{"agent-behavior.mdc", "docs.mdc", "drawio.mdc"} {
 			if err := os.WriteFile(filepath.Join(sourceDir, name), []byte("x\n"), 0o644); err != nil {
 				return "", err
 			}

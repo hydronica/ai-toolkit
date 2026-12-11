@@ -36,10 +36,10 @@ Commands:
   check         Print install plan without changes
   attribution   Print CLI/IDE attribution status
   rules         Project rules (install|sync|list|purge|unregister)
-  review        Local review summary (review_sum.sh)
-  pr            PR context summary (pr_sum.sh)
-  release       Release / tag context (release_sum.sh)
-  branch        Branch audit (branch_sum.sh)
+  review        Local review summary
+  pr            PR context summary
+  release       Release / tag context
+  branch        Branch audit
 
 Global:
   -h, -help     Show this help
@@ -212,6 +212,9 @@ func runCheck(rest []string) error {
 
 func doInstall(checkOnly bool) error {
 	toolkitDir := catalog.DefaultToolkitDir()
+	if err := install.EnsureCatalogJSON(toolkitDir); err != nil {
+		return err
+	}
 	state, err := catalog.LoadState(toolkitDir)
 	if err != nil {
 		return err

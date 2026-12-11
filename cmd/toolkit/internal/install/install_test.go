@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -257,7 +258,6 @@ func TestRun(t *testing.T) {
 				"rules-source: link",
 				"cuse: link",
 				"db-query: link",
-				"install-rules.sh: link",
 			} {
 				if !strings.Contains(sum, line) {
 					return "", fmt.Errorf("link missing %q in:\n%s", line, sum)
@@ -272,7 +272,6 @@ func TestRun(t *testing.T) {
 				"rules-source: dir",
 				"cuse: file",
 				"db-query: file",
-				"install-rules.sh: file",
 			} {
 				if !strings.Contains(sum, line) {
 					return "", fmt.Errorf("copy missing %q in:\n%s", line, sum)
@@ -282,6 +281,64 @@ func TestRun(t *testing.T) {
 		}
 	}
 	trial.New(fn2, cases).Comparer(trial.Equal).SubTest(t)
+}
+
+func TestEnsureCatalogJSON(t *testing.T) {
+	type input struct {
+		Registry bool
+		JQOnPath bool
+	}
+	fn := func(in input) (string, error) {
+		dir, err := os.MkdirTemp("", "toolkit-ensure-catalog-*")
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(dir)
+
+		catalogPath := filepath.Join(dir, catalog.CatalogFileName)
+		if in.Registry {
+			if err := os.WriteFile(filepath.Join(dir, "projects.registry"), []byte("/tmp/p|auto|link\n"), 0o644); err != nil {
+				return "", err
+			}
+		}
+		if in.JQOnPath {
+			jqDir := filepath.Join(dir, "fakebin")
+			if err := os.MkdirAll(jqDir, 0o755); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(filepath.Join(jqDir, "jq"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				return "", err
+			}
+			t.Setenv("PATH", jqDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		} else if in.Registry {
+			t.Setenv("PATH", "")
+		}
+
+		if err := EnsureCatalogJSON(dir); err != nil {
+			return "", err
+		}
+		if !fileExists(catalogPath) {
+			return "missing", nil
+		}
+		return "created", nil
+	}
+	cases := trial.Cases[input, string]{
+		"no legacy files no-op": {
+			Input:    input{},
+			Expected: "missing",
+		},
+		"registry without jq errors": {
+			Input: input{Registry: true},
+			ExpectedErr: errors.New(
+				"catalog.json missing and legacy install files need migration; install jq (https://jqlang.org/download/) then re-run toolkit install",
+			),
+		},
+		"registry with jq creates catalog": {
+			Input:    input{Registry: true, JQOnPath: true},
+			Expected: "created",
+		},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
 
 func TestUninstall(t *testing.T) {
@@ -462,7 +519,6 @@ func makeFixtureRepo(t *testing.T, home, name string) string {
 	_ = os.WriteFile(filepath.Join(root, "rules", "agent-behavior.mdc"), []byte("rule\n"), 0o644)
 	writeStubBinary(t, filepath.Join(root, "scripts", "cuse"), "fixture-ver")
 	writeStubBinary(t, filepath.Join(root, "scripts", "db-query"), "fixture-ver")
-	_ = os.WriteFile(filepath.Join(root, "scripts", "install-rules.sh"), []byte("#!/bin/sh\necho sync\n"), 0o755)
 	_ = os.WriteFile(filepath.Join(root, "Makefile"), []byte(`
 .PHONY: cuse db-query
 cuse db-query:

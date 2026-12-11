@@ -22,8 +22,6 @@ import (
 const (
 	repoName       = "ai-toolkit"
 	rulesDirName   = "rules"
-	manifestSh     = "manifest.sh"
-	manifestJSON   = "manifest.json"
 	remoteRulesRef = "refs/heads/main"
 )
 
@@ -296,7 +294,7 @@ func rulesSourceValid(dir string) bool {
 	if err != nil || !st.IsDir() {
 		return false
 	}
-	return fileExists(filepath.Join(dir, manifestSh)) || fileExists(filepath.Join(dir, manifestJSON))
+	return fileExists(filepath.Join(dir, "agent-behavior.mdc"))
 }
 
 func localToolkitRoot(cwd string) (string, bool) {

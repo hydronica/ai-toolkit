@@ -35,3 +35,14 @@ jobs:
           workdir: ./cmd/db-query
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cmd/toolkit/go.mod
+          cache-dependency-path: cmd/toolkit/go.sum
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: latest
+          args: release --clean
+          workdir: ./cmd/toolkit
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

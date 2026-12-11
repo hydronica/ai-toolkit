@@ -9,9 +9,9 @@ Verified dual-run is done. Users curl the same URL. Contributors can `go install
 ## Layout changes
 
 - `install.sh` shrinks to a download/exec stub (no logic left).
-- `scripts/*.sh` CLIs become shims or are removed.
-- `rules/manifest.sh` is removed once `rules/manifest.json` is the sole catalog (and CONTRIBUTING is updated to drop the dual-maintain step).
-- `cmd/toolkit/` keeps its layout: `main.go` plus `internal/{config,install,rules,gitreport}` (GitHub client in `gitreport/client.go`). No new packages are added for cutover.
+- `scripts/*_sum.sh` remain deprecation shims; `install-rules.sh` removed (use `toolkit rules` only).
+- `rules/manifest.sh` and `rules/manifest.json` removed; `DefaultManifest()` in Go is canonical.
+- `cmd/toolkit/` keeps its layout: `main.go` plus `internal/{catalog,install,rules,gitreport}`. No new packages for cutover.
 
 ## In scope
 
@@ -29,34 +29,23 @@ go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest
 
 ### Release
 
-- GoReleaser (or equivalent) for `toolkit` next to `cuse` / `db-query` (three artifacts, not one fat binary).
+- GoReleaser for `toolkit` next to `cuse` / `db-query` (three artifacts, not one fat binary).
 - Online `ensure_binaries` continues to fetch `cuse` and `db-query` separately.
 
 ### Scripts
 
-For each old CLI, pick **shim** or **delete** in one PR per script group after parity:
-
-| Script | Shim example |
-|--------|----------------|
-| `pr_sum.sh` | `exec "$(dirname "$0")/toolkit" pr "$@"` |
-| `review_sum.sh` | `toolkit review` |
-| `release_sum.sh` | `toolkit release` |
-| `branch_sum.sh` | `toolkit branch` |
-| `install-rules.sh` | `toolkit rules …` (map flags) |
-| `uninstall.sh` | curl stub → `toolkit uninstall` |
-
-Shims exist so old command markdown and muscle memory do not break. Prefer updating commands/skills to `toolkit` in the same cutover and keeping shims for one release.
+| Script | Cutover |
+|--------|---------|
+| `pr_sum.sh` / `review_sum.sh` / `release_sum.sh` / `branch_sum.sh` | Shims → `toolkit` |
+| `install-rules.sh` | **Deleted** — `toolkit rules` only |
+| `uninstall.sh` | Stub → `toolkit uninstall` |
+| `migrate-to-catalog.sh` | Kept; Go runs it once when legacy registry exists |
 
 ### Docs
 
-- `README.md`, `CONTRIBUTING.md`, `commands/*.md`, `skills/**/SKILL.md`
-- Drop “install jq / gh for these scripts” except: optional `gh auth login` as a way to *create* the token `toolkit` reuses; creating PRs/releases may still use `gh` until Phase 5b.
-- Remove `manifest.sh` if JSON is sole catalog.
-- Drop bash `install-manifest.json` / `projects.registry` once bash is gone. Keep `catalog.json` as the canonical, hand-editable file. Migration script can stay for one release then be removed.
-
-### Canonical files (if tests are green)
-
-JSON is canonical. `toolkit check` / `toolkit rules list` should remain enough to inspect state; the files themselves stay readable on disk.
+- `README.md`, `CONTRIBUTING.md`, `commands/*.md`, `skills/**/SKILL.md`, `docs/cursor.md`
+- Token env or optional `gh auth login` for reports; `gh pr create` / `gh release create` unchanged in command docs.
+- `catalog.json` canonical; legacy `projects.registry` → `catalog.json` via migrate script when jq is present.
 
 ## Out of scope
 
@@ -66,20 +55,22 @@ JSON is canonical. `toolkit check` / `toolkit rules list` should remain enough t
 
 ## Acceptance
 
-- [ ] Curl install on a machine without `jq` or `gh` succeeds and `toolkit branch` works given `GH_PAT`.
-- [ ] `go install` + `toolkit install --link` works for contributors with Go.
-- [ ] Commands/skills reference `toolkit`, not `bash ~/.cursor/ai-toolkit/pr_sum.sh`.
-- [ ] CI builds three binaries; tests cover `cmd/toolkit`.
-- [ ] Bash implementations are shims or removed; no duplicated logic.
+- [ ] Curl install on a machine **without legacy `projects.registry`** and without `jq` or `gh` succeeds; `toolkit branch` works with `GH_PAT` (after first `toolkit` release is published).
+- [ ] `go install` + `toolkit install` from a local clone (link via empty `catalog.json` mode) works for contributors with Go.
+- [x] Commands/skills reference `toolkit`, not `bash ~/.cursor/ai-toolkit/pr_sum.sh`.
+- [x] CI builds three binaries; tests cover `cmd/toolkit`.
+- [x] Bash implementations are shims or removed; no duplicated install/rules logic.
 
-## Status (as of 2026-11-24)
+## Status (as of 2026-12-11)
 
-**Not started.** Depends on Phases 1–5 parity and dual-run confidence.
+**Done** on branch `go-toolkit` (pending first published `toolkit` release asset for curl-only users).
+
+Landed: thin `install.sh` / `uninstall.sh`, deleted `install-rules.sh` and `rules/manifest.{sh,json}`, GoReleaser for `toolkit`, doc sweep, `EnsureCatalogJSON` in `toolkit install`, shim smoke tests in `scripts/test_install_layout.sh`.
 
 ## Rollback
 
-Keep the last bash implementation on a git tag until one stable toolkit release is out. Dual-run flag can remain for a point release if needed.
+Tag the parent commit before merge as `pre-toolkit-cutover` if you need the full bash installer. Dual-run (`--use-go`) is removed with the stub.
 
 ## Test plan
 
-Full Phase 0 matrix ([test-matrix.md](test-matrix.md)) against **only** the Go installer. Shim smoke tests: `pr_sum.sh --help` exits 0 and forwards to `toolkit pr`. Add those as cases in the existing shell test (`scripts/test_install_layout.sh`) or a `trial` row, not a new harness.
+Full matrix ([test-matrix.md](test-matrix.md)) against the Go installer. Shim smoke: `scripts/pr_sum.sh -help` → `toolkit pr`. `TestEnsureCatalogJSON` + `TestRun` in `install_test.go`.

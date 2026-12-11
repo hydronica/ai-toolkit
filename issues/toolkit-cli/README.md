@@ -1,10 +1,10 @@
 # Toolkit CLI switchover
 
-Replace bash helpers, `jq`, and `gh` (for reports) with one Go binary: `toolkit`. `cuse` and `db-query` stay separate binaries. Curl `install.sh` remains the public entrypoint until Phase 6 shrinks it to a download stub.
+Replace bash helpers, `jq`, and `gh` (for reports) with one Go binary: `toolkit`. `cuse` and `db-query` stay separate binaries. Curl `install.sh` is a download stub that execs `toolkit install`.
 
 ## Status
 
-Last verified: **2026-12-07** (branch `go-toolkit`).
+Last verified: **2026-12-11** (branch `go-toolkit`).
 
 | Phase | Status | Notes |
 |-------|--------|--------|
@@ -14,19 +14,18 @@ Last verified: **2026-12-07** (branch `go-toolkit`).
 | [3 — rules](phase-03-rules.md) | Done | `toolkit rules`; install sync uses `internal/rules` |
 | [4 — git helpers](phase-04-git-helpers.md) | Done | Section/JSON `trial` tests in `gitreport_test.go` |
 | [5 — GitHub API](phase-05-github-api.md) | Done | `gitreport.Client` + `client_test.go` / httptest integration |
-| [6 — cutover](phase-06-cutover.md) | Not started | Thin `install.sh`, command docs, delete duplicate bash |
+| [6 — cutover](phase-06-cutover.md) | Done | Thin `install.sh`, docs sweep, `install-rules.sh` removed |
 
-**Next:** Phase 6 — thin `install.sh`, `install-rules.sh` shim, and command/skill doc sweep.
+**Next:** Publish a release with the `toolkit` artifact so curl `install.sh` can download it; tag `pre-toolkit-cutover` on the last full-bash commit if rollback is needed.
 
-### What still runs bash
+### Bash surface after cutover
 
 | Piece | Today |
 |-------|--------|
-| `install.sh` | Full installer; `--use-go` or `AI_TOOLKIT_INSTALLER=go` execs flagless `toolkit install` |
-| `install-rules.sh` | Full implementation (~780 lines); use `toolkit rules` directly |
-| `uninstall.sh` | Bash teardown |
-| `scripts/*_sum.sh` | **Shims** — deprecation line on stderr, then `exec toolkit …` |
-| `migrate-to-catalog.sh` | Creates `catalog.json` from legacy JSON (needs `jq`) while bash owns install |
+| `install.sh` | Download `toolkit` + `exec toolkit install` (maps `--check` / `--check-attribution`) |
+| `uninstall.sh` | `exec toolkit uninstall` |
+| `scripts/*_sum.sh` | **Shims** — deprecation on stderr, then `exec toolkit …` |
+| `migrate-to-catalog.sh` | One-shot legacy import; Go triggers when `catalog.json` missing |
 
 Helper reports (`review`, `pr`, `release`, `branch`) are implemented in Go. Prefer `toolkit` over the shims.
 
@@ -66,7 +65,7 @@ Install and Git helper logic is split across bash, `jq`, `gh`, Make, and two Go 
 | Piece | Role | Extra deps |
 |-------|------|------------|
 | `install.sh` | Global Cursor assets, binaries, manifest, repair | `jq` for legacy manifest paths |
-| `install-rules.sh` | Project rules + registry | — |
+| `toolkit rules` | Project rules + `catalog.json` registry | — |
 | `*_sum.sh` | PR / review / release / branch reports | was `gh` + `jq` (Go reports do not) |
 | `cmd/cuse`, `cmd/db-query` | Product binaries | own modules + GoReleaser |
 
@@ -109,8 +108,8 @@ From [go-standards.mdc](../../rules/go-standards.mdc), [go-testing.mdc](../../ru
 | Tokens | Order: `GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, then `gh auth token` when `gh` is on PATH. No second login flow in v1. |
 | Command names | Skills/commands target `toolkit …`, not `*_sum.sh`. Shims preserve old paths until Phase 6 doc sweep. |
 | `cuse` / `db-query` | Separate binaries; see [combining-binaries.md](combining-binaries.md). |
-| Config | `catalog.json` is canonical for Go (`link` / `copy` via `"mode"`). Bash still writes `install-manifest.json` + `projects.registry` until Phase 6. |
-| CLI flags | `toolkit install` has **no flags**; edit `catalog.json` instead. Bash `install.sh` keeps legacy flags until Phase 6. `toolkit.toml` deferred. |
+| Config | `catalog.json` is canonical (`link` / `copy` via `"mode"`). Legacy bash files migrate once via `migrate-to-catalog.sh`. |
+| CLI flags | `toolkit install` has **no flags**; edit `catalog.json` instead. `install.sh` only maps `--check` / `--check-attribution`. `toolkit.toml` deferred. |
 | Windows | Git Bash / WSL curl stub; document `go install` for Go users. No MSI in this work. |
 | Cutover | Dual-run until parity; then shims or delete bash in the same change as command/skill updates. |
 
@@ -127,13 +126,13 @@ From [go-standards.mdc](../../rules/go-standards.mdc), [go-testing.mdc](../../ru
 
 ## Config model
 
-| Data | Bash (dual-run) | Go (`toolkit`) |
-|------|-----------------|----------------|
-| Rule stacks | `rules/manifest.sh` + `manifest.json` | `catalog.DefaultManifest()`; keep JSON/sh for bash until Phase 6 |
+| Data | Legacy (migrate once) | Go (`toolkit`) |
+|------|----------------------|----------------|
+| Rule stacks | — | `catalog.DefaultManifest()` |
 | Install + projects | `install-manifest.json`, `projects.registry` | `catalog.json` only |
 | Secrets | `.env` next to binaries | unchanged; never store tokens in catalog files |
 
-`install.sh` runs `migrate-to-catalog.sh` when `catalog.json` is missing. Edit `"mode"` in `catalog.json` to switch link vs copy.
+`toolkit install` runs `migrate-to-catalog.sh` when `catalog.json` is missing and legacy files exist. Edit `"mode"` in `catalog.json` to switch link vs copy.
 
 ## End state (Phase 6)
 

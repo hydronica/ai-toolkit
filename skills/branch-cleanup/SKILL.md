@@ -17,10 +17,10 @@ Audits remote and local branches into Keep / Safe remove / Review (scored 0–10
 ## Procedure
 
 1. **Confirm target repo** — workspace Git root. Stop if not inside a repository.
-2. **Run `branch_sum.sh`** from the repository under audit:
-   - Prefer: `bash "${HOME}/.cursor/ai-toolkit/branch_sum.sh"`
-   - From a clone of this repo before install: `bash scripts/branch_sum.sh`
-   - If the script is missing, tell the user to run `install.sh` from ai-toolkit.
+2. **Run `toolkit branch`** from the repository under audit:
+   - Prefer: `toolkit branch`
+   - From a clone of this repo before install: `go -C cmd/toolkit run . branch`
+   - If `toolkit` is missing, tell the user to run `install.sh` from ai-toolkit.
    - Shell tool: use `required_permissions: ["full_network"]` so `gh` and fetch work.
    - Pass `--remote`, `--repo`, `--base`, `--scope`, `--keep-pattern`, or `--min-score` when the user specifies them.
    - Default scope is **both** (remote and local).
@@ -31,7 +31,7 @@ Audits remote and local branches into Keep / Safe remove / Review (scored 0–10
    - Remote: `git push {remote} --delete {branch}` for the user-approved list only (never `upstream`).
    - Local: `git branch -d {branch}` for merged safe-remove candidates. Use `git branch -D` only when the user names unmerged branches.
    - Never delete the current checkout or a branch checked out in another worktree.
-6. **Re-run** `branch_sum.sh` to verify.
+6. **Re-run** `toolkit branch` to verify.
 
 ## Safety rules (must follow)
 
@@ -92,23 +92,23 @@ When `--scope remote` or `--scope local` was used, omit the unused sections.
 **Full audit (default):**
 
 ```bash
-bash "${HOME}/.cursor/ai-toolkit/branch_sum.sh"
+toolkit branch
 ```
 
 **Remote only:**
 
 ```bash
-bash "${HOME}/.cursor/ai-toolkit/branch_sum.sh" --scope remote
+toolkit branch --scope remote
 ```
 
 **Local only, no fetch:**
 
 ```bash
-bash "${HOME}/.cursor/ai-toolkit/branch_sum.sh" --scope local --no-fetch
+toolkit branch --scope local --no-fetch
 ```
 
 **JSON for structured follow-up:**
 
 ```bash
-bash "${HOME}/.cursor/ai-toolkit/branch_sum.sh" --json
+toolkit branch --json
 ```
