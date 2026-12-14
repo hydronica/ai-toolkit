@@ -30,13 +30,16 @@ type Stack struct {
 // State is the single user JSON file: install snapshot plus registered projects.
 // Path: ~/.cursor/ai-toolkit/catalog.json
 type State struct {
-	Version     string            `json:"version"`
-	Commit      string            `json:"commit"`
-	Source      string            `json:"source"`
-	Mode        string            `json:"mode"`
-	InstalledAt string            `json:"installed_at"`
-	Binaries    map[string]string `json:"binaries,omitempty"`
-	Projects    []Project         `json:"projects,omitempty"`
+	Version         string            `json:"version"`
+	Commit          string            `json:"commit"`
+	Source          string            `json:"source"`
+	Mode            string            `json:"mode"`
+	InstalledAt     string            `json:"installed_at"`
+	AutoUpdate      bool              `json:"auto_update"`
+	Binaries        map[string]string `json:"binaries,omitempty"`
+	Projects        []Project         `json:"projects,omitempty"`
+	SourceRoot      string            `json:"source_root,omitempty"`
+	LastUpdateCheck string            `json:"last_update_check,omitempty"`
 }
 
 // Project is one registered project entry. Rule selection is automatic and
@@ -83,12 +86,19 @@ func LoadState(dir string) (State, error) {
 	data, err := os.ReadFile(filepath.Join(dir, CatalogFileName))
 	switch {
 	case err == nil:
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return State{}, fmt.Errorf("parse catalog: %w", err)
+		}
 		if err := json.Unmarshal(data, &state); err != nil {
 			return State{}, fmt.Errorf("parse catalog: %w", err)
 		}
+		if _, ok := raw["auto_update"]; !ok {
+			state.AutoUpdate = true
+		}
 		return state, nil
 	case os.IsNotExist(err):
-		return State{}, nil
+		return State{AutoUpdate: true}, nil
 	default:
 		return State{}, fmt.Errorf("read catalog: %w", err)
 	}
@@ -103,9 +113,32 @@ func SaveState(dir string, state State) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, CatalogFileName), data, 0o644); err != nil {
+	dest := filepath.Join(dir, CatalogFileName)
+	tmp, err := os.CreateTemp(dir, ".catalog-*.json")
+	if err != nil {
+		return fmt.Errorf("write catalog temp: %w", err)
+	}
+	tmpPath := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
 		return fmt.Errorf("write catalog: %w", err)
 	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write catalog: %w", err)
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		return fmt.Errorf("write catalog: %w", err)
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
+		return fmt.Errorf("write catalog: %w", err)
+	}
+	committed = true
 	return nil
 }
 

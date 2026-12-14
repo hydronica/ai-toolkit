@@ -26,8 +26,8 @@ const (
 
 var (
 	resourceTypes    = []string{"commands", "skills", "agents"}
-	managedBinaries  = []string{"cuse", "db-query"}
-	localBinaryPaths = []string{"cmd/cuse", "cmd/db-query", "Makefile"}
+	managedBinaries  = []string{"cuse", "db-query", "toolkit"}
+	localBinaryPaths = []string{"cmd/cuse", "cmd/db-query", "cmd/toolkit", "Makefile"}
 )
 
 // Snapshot is the install-relevant catalog.json fields (package main maps State).
@@ -37,6 +37,7 @@ type Snapshot struct {
 	Source      string
 	Mode        string
 	InstalledAt string
+	SourceRoot  string
 	Binaries    map[string]string
 }
 
@@ -230,6 +231,14 @@ func MakePlan(prior Snapshot, gh remote.GitHubRemote) (Plan, error) {
 			sourceRoot = local
 		}
 	}
+	if sourceKind == "online" && prior.Source == "local" && prior.SourceRoot != "" {
+		if err := validateSourceRoot(prior.SourceRoot); err == nil {
+			if releaseErr != nil || localIsAtOrAhead(prior.SourceRoot, release.Commit) {
+				sourceKind = "local"
+				sourceRoot = prior.SourceRoot
+			}
+		}
+	}
 	if sourceKind == "online" && releaseErr != nil {
 		return Plan{}, releaseErr
 	}
@@ -379,7 +388,7 @@ func assetsNeedRepair(sourceRoot, mode string) bool {
 func managedScriptEntryNeedsRepair(mode, entry string) bool {
 	base := filepath.Base(entry)
 	switch base {
-	case "cuse", "db-query":
+	case "cuse", "db-query", "toolkit":
 		return false
 	}
 	if base == ".env" && fileExists(filepath.Join(binTarget(), ".env")) {
@@ -509,6 +518,9 @@ func Run(p Plan) (Snapshot, error) {
 		InstalledAt: time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 		Binaries:    map[string]string{},
 	}
+	if p.SourceKind == "local" && p.SourceRoot != "" {
+		res.SourceRoot = p.SourceRoot
+	}
 	for _, name := range managedBinaries {
 		if v := binaryInstalledVersion(binTarget(), name); v != "" {
 			res.Binaries[name] = v
@@ -602,7 +614,7 @@ func installBin(sourceRoot, mode string) error {
 	for _, e := range entries {
 		base := e.Name()
 		switch base {
-		case "cuse", "db-query", "projects.registry", "install-manifest.json", "rules-source":
+		case "cuse", "db-query", "toolkit", "projects.registry", "install-manifest.json", "rules-source":
 			continue
 		}
 		if base == ".env" && fileExists(filepath.Join(target, ".env")) {
@@ -750,7 +762,7 @@ func installManagedBinaries(sourceRoot, mode string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "VERSION="+ver)
+	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

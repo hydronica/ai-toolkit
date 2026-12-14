@@ -34,6 +34,8 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/main/
 
 `install.sh` downloads `toolkit` from GitHub releases (when needed) and runs `toolkit install`. Install mode (link vs copy) and the install snapshot live in `~/.cursor/ai-toolkit/catalog.json`. Use `./install.sh --check` for a dry-run plan and `toolkit attribution` for CLI/IDE status.
 
+**Auto-update:** `catalog.json` includes `"auto_update"` (default `true`). When enabled, most `toolkit` commands (after a six-hour cooldown) run the same check as `toolkit update` in a goroutine and wait for it to finish before exiting. Local clone installs skip updates while the repo has uncommitted changes or is not on the default branch; fix that in your clone and run `toolkit update`. Set `"auto_update": false` to disable, or `AI_TOOLKIT_NO_AUTO_UPDATE=1` for one process.
+
 **Contributors (local clone):** `go -C cmd/toolkit run . install` or `make toolkit && toolkit install`. Link mode is the default when `catalog.json` mode is empty and you install from a clone; `make cuse` / `make db-query` update symlinks on `PATH`. Online installs use copy mode and download release binaries.
 
 Helpers: `toolkit review`, `toolkit pr`, `toolkit release`, `toolkit branch`, and `toolkit rules`. GitHub metadata uses a token (`GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth login`); `gh` is optional except for `gh pr create` / `gh release create` in command docs. Legacy `projects.registry` is migrated to `catalog.json` once via `migrate-to-catalog.sh` when [jq](https://jqlang.org/) is available.

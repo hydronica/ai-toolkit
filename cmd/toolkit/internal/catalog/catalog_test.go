@@ -23,9 +23,9 @@ func TestLoadState(t *testing.T) {
 		return LoadState(dir)
 	}
 	cases := trial.Cases[string, State]{
-		"missing file yields zero state": {
+		"missing file defaults auto_update enabled": {
 			Input:    "",
-			Expected: State{},
+			Expected: State{AutoUpdate: true},
 		},
 		"reads catalog.json": {
 			Input: `{
@@ -47,9 +47,30 @@ func TestLoadState(t *testing.T) {
 				Source:      "local",
 				Mode:        "link",
 				InstalledAt: "2026-01-01T00:00:00Z",
+				AutoUpdate:  true,
 				Projects: []Project{
 					{Path: "/Users/jane/code/api-service"},
 				},
+			},
+		},
+		"omitted auto_update defaults enabled": {
+			Input: `{"commit": "abc"}`,
+			Expected: State{
+				Commit:     "abc",
+				AutoUpdate: true,
+			},
+		},
+		"auto update fields": {
+			Input: `{
+  "auto_update": false,
+  "source_root": "/Users/jane/ai-toolkit",
+  "last_update_check": "2026-12-01T12:00:00Z"
+}
+`,
+			Expected: State{
+				AutoUpdate:      false,
+				SourceRoot:      "/Users/jane/ai-toolkit",
+				LastUpdateCheck: "2026-12-01T12:00:00Z",
 			},
 		},
 		"ignores legacy project filter and mode": {
@@ -64,6 +85,7 @@ func TestLoadState(t *testing.T) {
 }
 `,
 			Expected: State{
+				AutoUpdate: true,
 				Projects: []Project{
 					{Path: "/Users/jane/code/api-service"},
 				},
@@ -97,6 +119,7 @@ func TestSaveState(t *testing.T) {
 				Source:      "local",
 				Mode:        "link",
 				InstalledAt: "2026-01-01T00:00:00Z",
+				AutoUpdate:  true,
 				Binaries: map[string]string{
 					"cuse":     "0.1.0",
 					"db-query": "0.2.0",
@@ -111,6 +134,7 @@ func TestSaveState(t *testing.T) {
   "source": "local",
   "mode": "link",
   "installed_at": "2026-01-01T00:00:00Z",
+  "auto_update": true,
   "binaries": {
     "cuse": "0.1.0",
     "db-query": "0.2.0"

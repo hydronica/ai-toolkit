@@ -258,6 +258,7 @@ func TestRun(t *testing.T) {
 				"rules-source: link",
 				"cuse: link",
 				"db-query: link",
+				"toolkit: link",
 			} {
 				if !strings.Contains(sum, line) {
 					return "", fmt.Errorf("link missing %q in:\n%s", line, sum)
@@ -272,6 +273,7 @@ func TestRun(t *testing.T) {
 				"rules-source: dir",
 				"cuse: file",
 				"db-query: file",
+				"toolkit: file",
 			} {
 				if !strings.Contains(sum, line) {
 					return "", fmt.Errorf("copy missing %q in:\n%s", line, sum)
@@ -508,7 +510,7 @@ func discardStdio(t *testing.T) func() {
 func makeFixtureRepo(t *testing.T, home, name string) string {
 	t.Helper()
 	root := filepath.Join(home, "src", name)
-	for _, d := range []string{"commands", "skills", "agents", "rules", "scripts", "cmd/cuse", "cmd/db-query"} {
+	for _, d := range []string{"commands", "skills", "agents", "rules", "scripts", "cmd/cuse", "cmd/db-query", "cmd/toolkit"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -519,9 +521,11 @@ func makeFixtureRepo(t *testing.T, home, name string) string {
 	_ = os.WriteFile(filepath.Join(root, "rules", "agent-behavior.mdc"), []byte("rule\n"), 0o644)
 	writeStubBinary(t, filepath.Join(root, "scripts", "cuse"), "fixture-ver")
 	writeStubBinary(t, filepath.Join(root, "scripts", "db-query"), "fixture-ver")
+	writeStubBinary(t, filepath.Join(root, "scripts", "toolkit"), "fixture-ver")
+	_ = os.WriteFile(filepath.Join(root, "cmd/toolkit/main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "Makefile"), []byte(`
-.PHONY: cuse db-query
-cuse db-query:
+.PHONY: cuse db-query toolkit
+cuse db-query toolkit:
 	@mkdir -p scripts
 	@ver=$$(git describe --tags --always); \
 	printf '#!/bin/sh\nif [ "$$1" = "-version" ]; then echo %s; exit 0; fi\n' "$$ver" > scripts/$@

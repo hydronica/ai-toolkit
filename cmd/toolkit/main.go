@@ -13,6 +13,7 @@ import (
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/install"
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/remote"
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/rules"
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/update"
 )
 
 // Set at link time: -ldflags "-X main.version=…"
@@ -34,6 +35,7 @@ Commands:
   install       Install global Cursor assets and binaries
   uninstall     Remove global toolkit install
   check         Print install plan without changes
+  update        Check for and apply updates (auto-update uses the same path)
   attribution   Print CLI/IDE attribution status
   rules         Project rules (install|sync|list|purge|unregister)
   review        Local review summary
@@ -66,6 +68,17 @@ const checkHelp = `toolkit check — print install plan without changes
 
 Usage:
   toolkit check
+`
+
+const updateHelp = `toolkit update — check for and apply toolkit updates
+
+Usage:
+  toolkit update
+
+Local installs fast-forward pull the ai-toolkit clone when the working tree is
+clean on the default branch. Online installs refresh from GitHub releases.
+Auto-update on other commands is controlled by "auto_update" in catalog.json
+(default true). Set AI_TOOLKIT_NO_AUTO_UPDATE=1 to skip for one process.
 `
 
 const attributionHelp = `toolkit attribution — print CLI/IDE attribution status
@@ -151,7 +164,7 @@ func main() {
 // commandHasSubFlags lists commands whose flags must not be parsed by the root go-config FlagSet.
 func commandHasSubFlags(cmd string) bool {
 	switch cmd {
-	case "review", "pr", "release", "branch", "rules", "uninstall":
+	case "review", "pr", "release", "branch", "rules", "uninstall", "update":
 		return true
 	default:
 		return false
@@ -162,6 +175,11 @@ func run(args []string) error {
 	if len(args) < 1 {
 		return fmt.Errorf("unknown command")
 	}
+	waitAutoUpdate, err := beginAutoUpdate(args[0])
+	if err != nil {
+		return err
+	}
+	defer waitAutoUpdate()
 	subArgv := args[1:]
 	switch args[0] {
 	case "install":
@@ -170,6 +188,8 @@ func run(args []string) error {
 		return runUninstall(subArgv)
 	case "check":
 		return runCheck(subArgv)
+	case "update":
+		return runUpdate(subArgv)
 	case "attribution":
 		return runAttribution(subArgv)
 	case "rules":
@@ -220,11 +240,12 @@ func doInstall(checkOnly bool) error {
 		return err
 	}
 	prior := install.Snapshot{
-		Version:  state.Version,
-		Commit:   state.Commit,
-		Source:   state.Source,
-		Mode:     state.Mode,
-		Binaries: state.Binaries,
+		Version:    state.Version,
+		Commit:     state.Commit,
+		Source:     state.Source,
+		Mode:       state.Mode,
+		SourceRoot: state.SourceRoot,
+		Binaries:   state.Binaries,
 	}
 	plan, err := install.MakePlan(prior, githubRemote)
 	if err != nil {
@@ -244,7 +265,48 @@ func doInstall(checkOnly bool) error {
 	state.Mode = result.Mode
 	state.InstalledAt = result.InstalledAt
 	state.Binaries = result.Binaries
+	if result.SourceRoot != "" {
+		state.SourceRoot = result.SourceRoot
+	}
 	return catalog.SaveState(toolkitDir, state)
+}
+
+func beginAutoUpdate(cmd string) (func(), error) {
+	noop := func() {}
+	switch cmd {
+	case "install", "uninstall", "update":
+		return noop, nil
+	}
+	toolkitDir := catalog.DefaultToolkitDir()
+	state, err := catalog.LoadState(toolkitDir)
+	if err != nil {
+		return noop, nil
+	}
+	return update.MaybeStartAutoUpdate(update.TriggerOpts{
+		ToolkitDir: toolkitDir,
+		State:      state,
+		GitHub:     githubRemote,
+		Err:        os.Stderr,
+	})
+}
+
+func runUpdate(rest []string) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() { fmt.Fprint(os.Stderr, updateHelp) }
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	_, err := update.Run(update.RunOpts{
+		ToolkitDir: catalog.DefaultToolkitDir(),
+		GitHub:     githubRemote,
+		Out:        os.Stdout,
+		Err:        os.Stderr,
+	})
+	return err
 }
 
 func runUninstall(rest []string) error {
