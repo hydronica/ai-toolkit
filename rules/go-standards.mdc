@@ -148,16 +148,19 @@ Go has one loop keyword, `for`. Pick the form by what you iterate over:
 ### New helper?
 
 1. Single stdlib call or one-liner at one call site → **inline**  
-2. Wrapper that only passes `&value` into a `*T` sibling → **do not extract**. Fix the API per **Optional value vs pointer?**  
+2. Wrapper that only passes `&value` into a `*T` sibling → **do not extract**. Fix the API per **Struct field: value vs pointer?**  
 3. Non-trivial logic duplicated in 3+ places → extract  
 4. Long function where a named block aids reading → extract with real behavior  
 5. Wrapper exists only to rename `strings.Join` / `fmt.Sprintf` / etc. → **do not extract**
 
-### Optional value vs pointer?
+### Struct field: value vs pointer?
 
-1. Zero is not a real domain value → value type (`time.Time.IsZero()`, `""`, `0`, empty slice)
-2. Pointer has a purpose (unset vs real zero, mutate the caller's value, JSON `omitempty`) → pointer
-3. Otherwise → value
+Default to a **value**. Use a pointer **only** when the type's zero value is not an acceptable empty field — you need unset to mean something other than zero.
+
+1. Zero is an acceptable empty field (`false`, `""`, `0`, `time.Time{}` / `IsZero()`, `nil` slice or map) → **value**
+2. Zero is a valid domain value that must not look like unset, or the callee must mutate the caller’s value → **pointer**
+3. JSON `omitempty` on a pointer is a third state (`nil`). Prefer a value, apply the product default when loading, and persist the field explicitly unless omitempty is the contract.
+4. Bools:`*bool` is ternary (`true` / `false` / `nil`). When both `true` and `false` are meaningful settings (feature flags, config toggles), use `bool`.
 
 ### Maps keyed by an entity?
 

@@ -61,10 +61,10 @@ Behavioral names (`TestReturns422ForDuplicateEmail`) are **exceptions** for inte
 
 ## Optional arguments
 
-Match the production contract (`go-standards.mdc`, **Optional value vs pointer?**):
+Match the production contract (`go-standards.mdc`, **Struct field: value vs pointer?**):
 
-1. Unset is the zero value → pass `time.Time{}`, `""`, `0`, or an empty slice. Do not pass `*T` or `nil`.
-2. A pointer is required → test `nil` as unset, and a real zero when it must differ from unset.
+1. Unset is the zero value → pass `false`, `time.Time{}`, `""`, `0`, or an empty slice. Do not pass `*T` or `nil`.
+2. A pointer is required (zero is not an acceptable empty field) → test `nil` as unset, and a real zero when it must differ from unset.
 3. Name a case for the unset path (e.g. `"zero date omits date clause"`).
 4. Call the exported function, not a wrapper whose only job is `&value`.
 
