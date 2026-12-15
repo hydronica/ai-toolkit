@@ -1,6 +1,6 @@
 # Toolkit CLI switchover
 
-Replace bash helpers, `jq`, and `gh` (for reports) with one Go binary: `toolkit`. `cuse` and `db-query` stay separate binaries. Curl `install.sh` is a download stub that execs `toolkit install`.
+Replace bash helpers, `jq`, and `gh` (for reports) with one Go binary: `toolkit`. `cuse` and `db-query` stay separate binaries. Curl `install.sh` is a download stub that execs `toolkit update --yes`.
 
 ## Status
 
@@ -10,7 +10,7 @@ Last verified: **2026-12-11** (branch `go-toolkit`).
 |-------|--------|--------|
 | [0 — baseline](phase-00-baseline.md) | Done | Module layout, CI, [test matrix](test-matrix.md) |
 | [1 — catalog](phase-01-cli-and-config.md) | Done | `internal/catalog`, `catalog.json`, migrate script |
-| [2 — install](phase-02-install.md) | Done | Flagless `install` / `check` / `uninstall` / `attribution` |
+| [2 — install](phase-02-install.md) | Done | `update` / `uninstall` / `attribution` (`internal/install` planner) |
 | [3 — rules](phase-03-rules.md) | Done | `toolkit rules`; install sync uses `internal/rules` |
 | [4 — git helpers](phase-04-git-helpers.md) | Done | Section/JSON `trial` tests in `gitreport_test.go` |
 | [5 — GitHub API](phase-05-github-api.md) | Done | `gitreport.Client` + `client_test.go` / httptest integration |
@@ -22,7 +22,7 @@ Last verified: **2026-12-11** (branch `go-toolkit`).
 
 | Piece | Today |
 |-------|--------|
-| `install.sh` | Download `toolkit` + `exec toolkit install` (maps `--check` / `--check-attribution`) |
+| `install.sh` | Download `toolkit` + `exec toolkit update --yes` (maps `--check` → `--dry-run`, `--check-attribution`) |
 | `uninstall.sh` | `exec toolkit uninstall` |
 | `scripts/*_sum.sh` | **Shims** — deprecation on stderr, then `exec toolkit …` |
 | `migrate-to-catalog.sh` | One-shot legacy import; Go triggers when `catalog.json` missing |
@@ -32,9 +32,8 @@ Helper reports (`review`, `pr`, `release`, `branch`) are implemented in Go. Pref
 ## Command surface
 
 ```text
-toolkit install                  # catalog-driven; no flags
+toolkit update [--dry-run|-d] [--yes|-y]   # install/refresh; prompt on TTY
 toolkit uninstall [--purge-project-rules]
-toolkit check                    # dry-run plan
 toolkit attribution
 
 toolkit rules install|sync|list|purge|unregister
@@ -51,12 +50,12 @@ Install path: `~/.cursor/ai-toolkit/toolkit` (with `cuse` / `db-query`).
 
 ```bash
 go -C cmd/toolkit run . --help
-go -C cmd/toolkit run . install
+go -C cmd/toolkit run . update --yes
 go -C cmd/toolkit test ./...
 # or: make toolkit && make test
 ```
 
-Optional after publish: `go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest` (still run `toolkit install` for Cursor assets).
+Optional after publish: `go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest` (still run `toolkit update --yes` for Cursor assets).
 
 ## Problem
 
@@ -109,7 +108,7 @@ From [go-standards.mdc](../../rules/go-standards.mdc), [go-testing.mdc](../../ru
 | Command names | Skills/commands target `toolkit …`, not `*_sum.sh`. Shims preserve old paths until Phase 6 doc sweep. |
 | `cuse` / `db-query` | Separate binaries; see [combining-binaries.md](combining-binaries.md). |
 | Config | `catalog.json` is canonical (`link` / `copy` via `"mode"`). Legacy bash files migrate once via `migrate-to-catalog.sh`. |
-| CLI flags | `toolkit install` has **no flags**; edit `catalog.json` instead. `install.sh` only maps `--check` / `--check-attribution`. `toolkit.toml` deferred. |
+| CLI flags | `toolkit update` uses `--dry-run` / `--yes`; edit `catalog.json` for mode. `install.sh` maps `--check` / `--check-attribution`. `toolkit.toml` deferred. |
 | Windows | Git Bash / WSL curl stub; document `go install` for Go users. No MSI in this work. |
 | Cutover | Dual-run until parity; then shims or delete bash in the same change as command/skill updates. |
 
@@ -132,21 +131,21 @@ From [go-standards.mdc](../../rules/go-standards.mdc), [go-testing.mdc](../../ru
 | Install + projects | `install-manifest.json`, `projects.registry` | `catalog.json` only |
 | Secrets | `.env` next to binaries | unchanged; never store tokens in catalog files |
 
-`toolkit install` runs `migrate-to-catalog.sh` when `catalog.json` is missing and legacy files exist. Edit `"mode"` in `catalog.json` to switch link vs copy.
+`toolkit update` runs catalog migration when `catalog.json` is missing and legacy files exist. Edit `"mode"` in `catalog.json` to switch link vs copy.
 
 ## End state (Phase 6)
 
 ```text
 End user (no Go):
-  curl install.sh  →  download toolkit  →  toolkit install
+  curl install.sh  →  download toolkit  →  toolkit update --yes
   toolkit pr | review | release | branch | rules …
 
 Contributor (clone):
-  toolkit install          # link when mode empty + local clone
+  toolkit update --yes     # link when mode empty + local clone
   make cuse db-query       # unchanged modules
 ```
 
-`install.sh` becomes platform detect, download, checksum, `exec toolkit install`.
+`install.sh` becomes platform detect, download, checksum, `exec toolkit update --yes`.
 
 ## Out of scope
 

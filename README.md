@@ -30,13 +30,13 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/main/
 - `${HOME}/.cursor/commands/ai-toolkit`
 - `${HOME}/.cursor/skills/ai-toolkit`
 - `${HOME}/.cursor/agents/ai-toolkit`
-- `${HOME}/.cursor/ai-toolkit` — `toolkit` CLI, `cuse`, `db-query`, canonical `rules-source/`, and `catalog.json`. Add that directory to `PATH`; see the post-install hint from `toolkit install`.
+- `${HOME}/.cursor/ai-toolkit` — `toolkit` CLI, `cuse`, `db-query`, canonical `rules-source/`, and `catalog.json`. Add that directory to `PATH`; see the post-install hint from `toolkit update`.
 
-`install.sh` downloads `toolkit` from GitHub releases (when needed) and runs `toolkit install`. Install mode (link vs copy) and the install snapshot live in `~/.cursor/ai-toolkit/catalog.json`. Use `./install.sh --check` for a dry-run plan and `toolkit attribution` for CLI/IDE status.
+`install.sh` downloads `toolkit` from GitHub releases (when needed) and runs `toolkit update --yes`. Install mode (link vs copy) and the install snapshot live in `~/.cursor/ai-toolkit/catalog.json`. Use `./install.sh --check` (or `toolkit update --dry-run`) for a plan without changes and `toolkit attribution` for CLI/IDE status.
 
 **Auto-update:** `catalog.json` includes `"auto_update"` (default `true`). When enabled, most `toolkit` commands (after a six-hour cooldown) run the same check as `toolkit update` in a goroutine and wait for it to finish before exiting. Local clone installs skip updates while the repo has uncommitted changes or is not on the default branch; fix that in your clone and run `toolkit update`. Set `"auto_update": false` to disable, or `AI_TOOLKIT_NO_AUTO_UPDATE=1` for one process.
 
-**Contributors (local clone):** `go -C cmd/toolkit run . install` or `make toolkit && toolkit install`. Link mode is the default when `catalog.json` mode is empty and you install from a clone; `make cuse` / `make db-query` update symlinks on `PATH`. Online installs use copy mode and download release binaries.
+**Contributors (local clone):** `go -C cmd/toolkit run . update --yes` or `make toolkit && toolkit update --yes`. Link mode is the default when `catalog.json` mode is empty and you install from a clone; `make cuse` / `make db-query` update symlinks on `PATH`. Online installs use copy mode and download release binaries.
 
 Helpers: `toolkit review`, `toolkit pr`, `toolkit release`, `toolkit branch`, and `toolkit rules`. GitHub metadata uses a token (`GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth login`); `gh` is optional except for `gh pr create` / `gh release create` in command docs. Legacy `projects.registry` is migrated to `catalog.json` once via `migrate-to-catalog.sh` when [jq](https://jqlang.org/) is available.
 
@@ -46,7 +46,7 @@ What you need beyond a normal Cursor install. Optional pieces are called out in 
 
 | Area | Required | Optional |
 |------|----------|----------|
-| **Core install** (`install.sh` → `toolkit install`) | Shell, `curl` | [Go](https://go.dev/) for local builds; [jq](https://jqlang.org/) only when migrating legacy `projects.registry` to `catalog.json` |
+| **Core install** (`install.sh` → `toolkit update --yes`) | Shell, `curl` | [Go](https://go.dev/) for local builds; [jq](https://jqlang.org/) only when migrating legacy `projects.registry` to `catalog.json` |
 | **Project rules** (`toolkit rules`) | `toolkit` on `PATH` | None |
 | **Capture HTML** (`@capture-html`) | [Chrome DevTools MCP](#chrome-devtools-mcp) with `--workspace=${userHome}/Downloads`; host `base64` to decode the stitched PNG | Node.js + Chrome; absolute `npx` path when using nvm (see [setup](#chrome-devtools-mcp)) |
 | **Draw.io diagrams** (`drawio.mdc`) | [Draw.io Integration](https://marketplace.visualstudio.com/items?itemName=hediet.vscode-drawio) (or Cursor equivalent) to edit committed `.drawio.svg` / `.drawio.png` | [draw.io MCP](#drawio-mcp) when the agent should draft or iterate diagrams in chat |
@@ -139,7 +139,7 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/main/
 
 ### Installing rules in a project
 
-Rules must live in each project’s `.cursor/rules/` tree. The first install **registers** the project in `~/.cursor/ai-toolkit/catalog.json` so future `toolkit install` runs can sync it.
+Rules must live in each project’s `.cursor/rules/` tree. The first install **registers** the project in `~/.cursor/ai-toolkit/catalog.json` so future `toolkit update` runs can sync it.
 
 Use one of:
 
@@ -196,7 +196,7 @@ Use `— | None` for read-only turns with no matching project rules; `— | No R
 ## Using assets with Cursor
 
 - **User-level install:** After `install.sh`, commands, skills, and agents live under `~/.cursor/{commands,skills,agents}/ai-toolkit`, with scripts and `rules-source/` at `~/.cursor/ai-toolkit`.
-- **Project rules:** Run `toolkit rules install` or the `install_rules` command to install filtered rules into `<project>/.cursor/rules/ai-toolkit/`. Projects are registered automatically for sync on the next `toolkit install` run.
+- **Project rules:** Run `toolkit rules install` or the `install_rules` command to install filtered rules into `<project>/.cursor/rules/ai-toolkit/`. Projects are registered automatically for sync on the next `toolkit update` run.
 - **Go rules:** `go-standards.mdc`, `go-testing.mdc`, and companion `go-project-structure.md` — installed when Go is detected or `--filter go` is used.
 - **Bruno rules:** `bruno.mdc` — installed when a Bruno collection is detected (`bruno/`, `bruno.json`, or `collection.bru`) or `--filter bruno` is used.
 - **Draw.io:** `drawio.mdc` — always installed with org rules (so first diagrams are covered); attaches via `**/*.drawio*` globs. Optional **[draw.io MCP](#drawio-mcp)** for agent-authored diagrams; use the Draw.io VS Code extension for edits on committed files.

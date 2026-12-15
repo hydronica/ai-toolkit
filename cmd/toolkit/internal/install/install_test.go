@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/catalog"
@@ -95,7 +96,7 @@ func TestMakePlan(t *testing.T) {
 			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "link", Source: "local"}},
 			Expected: expected{AssetsAction: "skip", BinariesAction: "skip"},
 		},
-		"I5 check is plan-only (same as skip when unchanged)": {
+		"I5 dry-run is plan-only (same as skip when unchanged)": {
 			Input:    input{Mode: "copy", Prior: Snapshot{Commit: "SAME", Mode: "copy", Source: "local"}},
 			Expected: expected{AssetsAction: "skip", BinariesAction: "skip"},
 		},
@@ -332,7 +333,7 @@ func TestEnsureCatalogJSON(t *testing.T) {
 		"registry without jq errors": {
 			Input: input{Registry: true},
 			ExpectedErr: errors.New(
-				"catalog.json missing and legacy install files need migration; install jq (https://jqlang.org/download/) then re-run toolkit install",
+				"catalog.json missing and legacy install files need migration; install jq (https://jqlang.org/download/) then re-run toolkit update --yes",
 			),
 		},
 		"registry with jq creates catalog": {
@@ -481,16 +482,24 @@ func TestAttribution(t *testing.T) {
 
 // --- fixtures ---
 
+var testChdirMu sync.Mutex
+
 func chdir(t *testing.T, dir string) func() {
 	t.Helper()
+	testChdirMu.Lock()
 	cwd, err := os.Getwd()
 	if err != nil {
+		testChdirMu.Unlock()
 		t.Fatal(err)
 	}
 	if err := os.Chdir(dir); err != nil {
+		testChdirMu.Unlock()
 		t.Fatal(err)
 	}
-	return func() { _ = os.Chdir(cwd) }
+	return func() {
+		_ = os.Chdir(cwd)
+		testChdirMu.Unlock()
+	}
 }
 
 func discardStdio(t *testing.T) func() {

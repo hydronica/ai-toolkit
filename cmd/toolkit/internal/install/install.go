@@ -1,4 +1,4 @@
-// Package install ports install.sh / uninstall.sh into Go.
+// Package install implements toolkit update/uninstall and global Cursor asset layout.
 package install
 
 import (
@@ -66,6 +66,11 @@ func (p Plan) release() (remote.Release, error) {
 		return p.Release, nil
 	}
 	return p.Remote.LatestRelease()
+}
+
+// NeedsWork reports whether assets or binaries would change when applying the plan.
+func (p Plan) NeedsWork() bool {
+	return p.AssetsAction != "skip" || p.BinariesAction != "skip"
 }
 
 func homeDir() string {
@@ -401,10 +406,10 @@ func managedScriptEntryNeedsRepair(mode, entry string) bool {
 	return !copyTargetPresent(dest)
 }
 
-// FormatPlan prints the install plan text (install.sh --check / toolkit check).
+// FormatPlan prints the update plan text (toolkit update --dry-run).
 func FormatPlan(p Plan) string {
 	var b strings.Builder
-	b.WriteString("ai-toolkit install plan\n")
+	b.WriteString("ai-toolkit update plan\n")
 	if p.InstalledCommit != "" {
 		short := p.InstalledCommit
 		if len(short) > 7 {

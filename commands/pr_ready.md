@@ -17,7 +17,7 @@ Check whether branch changes are ready to open a PR against project standards.
 1. **Load the skill** — follow [`@pr-ready`](../skills/pr-ready/SKILL.md) for the full workflow, rubric, and output template.
 
 2. **Collect context** with `toolkit review` from the **repository you are reviewing** (usually the workspace root):
-   - Prefer: `toolkit review` (on `PATH` after `install.sh` / `toolkit install`)
+   - Prefer: `toolkit review` (installed by `install.sh` into `~/.cursor/ai-toolkit/` on `PATH`)
    - From a clone before install: `go -C cmd/toolkit run . review`
    - If `toolkit` is missing, instruct the user to run `install.sh` from the ai-toolkit repo.
    - Use `--scope uncommitted` when the user wants dirty-tree-only review.

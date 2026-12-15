@@ -27,7 +27,7 @@ func EnsureCatalogJSON(toolkitDir string) error {
 		return err
 	}
 	if !commandExists("jq") {
-		return fmt.Errorf("catalog.json missing and legacy install files need migration; install jq (https://jqlang.org/download/) then re-run toolkit install")
+		return fmt.Errorf("catalog.json missing and legacy install files need migration; install jq (https://jqlang.org/download/) then re-run toolkit update --yes")
 	}
 	if err := os.MkdirAll(toolkitDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir toolkit dir: %w", err)

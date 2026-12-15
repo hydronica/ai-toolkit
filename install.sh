@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
-# Public curl entrypoint: download toolkit (if needed) and exec toolkit install.
+# Public curl entrypoint: download toolkit (if needed) and exec toolkit update --yes.
 #
 #   sh -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/main/install.sh)"
 #
-# Contributors with a clone: prefer `go -C cmd/toolkit run . install` or
+# Contributors with a clone: prefer `go -C cmd/toolkit run . update --yes` or
 #   go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest
-# then `toolkit install` (still required for Cursor assets).
+# then `toolkit update --yes` (installs or refreshes Cursor assets).
 
 set -euo pipefail
 
@@ -18,7 +18,7 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [--check] [--check-attribution]
 
-  --check               Print install plan (toolkit check)
+  --check               Print update plan (toolkit update --dry-run)
   --check-attribution   Print CLI/IDE attribution (toolkit attribution)
   -h, --help            Show this help
 
@@ -27,7 +27,7 @@ Install mode and assets are controlled by toolkit and ~/.cursor/ai-toolkit/catal
 
 Alternative (requires Go):
   go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest
-  toolkit install
+  toolkit update --yes
 EOF
 }
 
@@ -120,8 +120,8 @@ resolve_toolkit() {
   download_toolkit_binary
 }
 
-map_subcommand() {
-  SUBCOMMAND="install"
+map_toolkit_args() {
+  TOOLKIT_ARGS=(update --yes)
   while (($# > 0)); do
     case "$1" in
       -h|--help)
@@ -129,10 +129,10 @@ map_subcommand() {
         exit 0
         ;;
       --check)
-        SUBCOMMAND="check"
+        TOOLKIT_ARGS=(update --dry-run)
         ;;
       --check-attribution)
-        SUBCOMMAND="attribution"
+        TOOLKIT_ARGS=(attribution)
         ;;
       --force|--link|--copy|--sync-rules|--no-sync-rules|--use-go)
         die "${1} is no longer supported — edit catalog.json \"mode\" or use toolkit rules"
@@ -146,9 +146,9 @@ map_subcommand() {
 }
 
 main() {
-  map_subcommand "$@"
+  map_toolkit_args "$@"
   toolkit_bin="$(resolve_toolkit)"
-  exec "${toolkit_bin}" "${SUBCOMMAND}"
+  exec "${toolkit_bin}" "${TOOLKIT_ARGS[@]}"
 }
 
 main "$@"

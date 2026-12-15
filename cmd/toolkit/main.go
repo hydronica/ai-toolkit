@@ -13,7 +13,6 @@ import (
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/install"
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/remote"
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/rules"
-	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/update"
 )
 
 // Set at link time: -ldflags "-X main.version=…"
@@ -32,10 +31,8 @@ Usage:
   toolkit <command> [flags]
 
 Commands:
-  install       Install global Cursor assets and binaries
   uninstall     Remove global toolkit install
-  check         Print install plan without changes
-  update        Check for and apply updates (auto-update uses the same path)
+  update        Install or refresh global Cursor assets and binaries
   attribution   Print CLI/IDE attribution status
   rules         Project rules (install|sync|list|purge|unregister)
   review        Local review summary
@@ -48,32 +45,24 @@ Global:
   -v, -version  Print version and exit
 `
 
-const installHelp = `toolkit install — install global Cursor assets and binaries
-
-Usage:
-  toolkit install
-
-Mode and install snapshot come from ~/.cursor/ai-toolkit/catalog.json
-(created by install.sh when missing). Local clones default to link mode;
-online installs use copy. Edit catalog.json "mode" to override.
-`
-
 const uninstallHelp = `toolkit uninstall — remove global toolkit install
 
 Usage:
   toolkit uninstall [--purge-project-rules]
 `
 
-const checkHelp = `toolkit check — print install plan without changes
+const updateHelp = `toolkit update — install or refresh global Cursor assets and binaries
 
 Usage:
-  toolkit check
-`
+  toolkit update [--dry-run|-d] [--yes|-y]
 
-const updateHelp = `toolkit update — check for and apply toolkit updates
+Prints an update plan. With no flags on a TTY, prompts before applying when the
+plan requires changes. --dry-run prints the plan only. --yes applies without a
+prompt (used by install.sh and background auto-update).
 
-Usage:
-  toolkit update
+Mode and install snapshot come from ~/.cursor/ai-toolkit/catalog.json. Local
+clones default to link mode; online installs use copy. Edit catalog.json "mode"
+to override.
 
 Local installs fast-forward pull the ai-toolkit clone when the working tree is
 clean on the default branch. Online installs refresh from GitHub releases.
@@ -182,12 +171,8 @@ func run(args []string) error {
 	defer waitAutoUpdate()
 	subArgv := args[1:]
 	switch args[0] {
-	case "install":
-		return runInstall(subArgv)
 	case "uninstall":
 		return runUninstall(subArgv)
-	case "check":
-		return runCheck(subArgv)
 	case "update":
 		return runUpdate(subArgv)
 	case "attribution":
@@ -203,78 +188,14 @@ func run(args []string) error {
 	case "branch":
 		return runReport("branch", subArgv, branchHelp)
 	default:
-		return fmt.Errorf("%v", subArgv)
+		return fmt.Errorf("invalid command: %v", args[0])
 	}
-}
-
-func runInstall(rest []string) error {
-	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, installHelp) }
-	if err := fs.Parse(rest); err != nil {
-		return err
-	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected arguments: %v", fs.Args())
-	}
-	return doInstall(false)
-}
-
-func runCheck(rest []string) error {
-	fs := flag.NewFlagSet("check", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, checkHelp) }
-	if err := fs.Parse(rest); err != nil {
-		return err
-	}
-	return doInstall(true)
-}
-
-func doInstall(checkOnly bool) error {
-	toolkitDir := catalog.DefaultToolkitDir()
-	if err := install.EnsureCatalogJSON(toolkitDir); err != nil {
-		return err
-	}
-	state, err := catalog.LoadState(toolkitDir)
-	if err != nil {
-		return err
-	}
-	prior := install.Snapshot{
-		Version:    state.Version,
-		Commit:     state.Commit,
-		Source:     state.Source,
-		Mode:       state.Mode,
-		SourceRoot: state.SourceRoot,
-		Binaries:   state.Binaries,
-	}
-	plan, err := install.MakePlan(prior, githubRemote)
-	if err != nil {
-		return err
-	}
-	if checkOnly {
-		fmt.Print(install.FormatPlan(plan))
-		return nil
-	}
-	result, err := install.Run(plan)
-	if err != nil {
-		return err
-	}
-	state.Version = result.Version
-	state.Commit = result.Commit
-	state.Source = result.Source
-	state.Mode = result.Mode
-	state.InstalledAt = result.InstalledAt
-	state.Binaries = result.Binaries
-	if result.SourceRoot != "" {
-		state.SourceRoot = result.SourceRoot
-	}
-	return catalog.SaveState(toolkitDir, state)
 }
 
 func beginAutoUpdate(cmd string) (func(), error) {
 	noop := func() {}
 	switch cmd {
-	case "install", "uninstall", "update":
+	case "uninstall", "update":
 		return noop, nil
 	}
 	toolkitDir := catalog.DefaultToolkitDir()
@@ -282,7 +203,7 @@ func beginAutoUpdate(cmd string) (func(), error) {
 	if err != nil {
 		return noop, nil
 	}
-	return update.MaybeStartAutoUpdate(update.TriggerOpts{
+	return install.MaybeStartAutoUpdate(install.AutoUpdateTriggerOpts{
 		ToolkitDir: toolkitDir,
 		State:      state,
 		GitHub:     githubRemote,
@@ -293,6 +214,10 @@ func beginAutoUpdate(cmd string) (func(), error) {
 func runUpdate(rest []string) error {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	dryRun := fs.Bool("dry-run", false, "print plan without changes")
+	dryRunShort := fs.Bool("d", false, "alias for --dry-run")
+	yes := fs.Bool("yes", false, "apply without prompt")
+	yesShort := fs.Bool("y", false, "alias for --yes")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, updateHelp) }
 	if err := fs.Parse(rest); err != nil {
 		return err
@@ -300,11 +225,23 @@ func runUpdate(rest []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	_, err := update.Run(update.RunOpts{
+	if *dryRunShort {
+		*dryRun = true
+	}
+	if *yesShort {
+		*yes = true
+	}
+	if *dryRun && *yes {
+		return fmt.Errorf("cannot use --dry-run and --yes together")
+	}
+	_, err := install.Update(install.UpdateOpts{
 		ToolkitDir: catalog.DefaultToolkitDir(),
 		GitHub:     githubRemote,
 		Out:        os.Stdout,
 		Err:        os.Stderr,
+		In:         os.Stdin,
+		Apply:      *yes,
+		DryRun:     *dryRun,
 	})
 	return err
 }
@@ -441,4 +378,3 @@ func runRulesPurge(rest []string, toolkitDir string) error {
 	}
 	return rules.Purge(toolkitDir, fs.Arg(0))
 }
-

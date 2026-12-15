@@ -11,12 +11,12 @@ Automated coverage today: [`scripts/test_install_layout.sh`](../../scripts/test_
 
 | # | Scenario | How to run (bash today) | Go / notes | Expect |
 |---|----------|-------------------------|------------|--------|
-| I1 | Local **link** | `toolkit install` from a clone | Empty/link `mode` in `catalog.json` | Assets under `~/.cursor/{commands,skills,agents}/ai-toolkit` are symlinks into the clone; binaries under `~/.cursor/ai-toolkit/` link to `scripts/`; `make cuse` updates the linked binary |
-| I2 | Local **copy** | Set `catalog.json` `"mode": "copy"` then `toolkit install` | Same | Same layout as I1, but files are copies (not symlinks into the clone) |
+| I1 | Local **link** | `toolkit update --yes` from a clone | Empty/link `mode` in `catalog.json` | Assets under `~/.cursor/{commands,skills,agents}/ai-toolkit` are symlinks into the clone; binaries under `~/.cursor/ai-toolkit/` link to `scripts/`; `make cuse` updates the linked binary |
+| I2 | Local **copy** | Set `catalog.json` `"mode": "copy"` then `toolkit update --yes` | Same | Same layout as I1, but files are copies (not symlinks into the clone) |
 | I3 | Online / curl | `sh -c "$(curl -fsSL …/install.sh)"` (no local clone, or copy fallback) | Same | Copy-mode install; `cuse` / `db-query` come from GitHub release assets when not built locally |
-| I4 | Re-run unchanged | Run install again with same source commit | `toolkit install` / `toolkit check` | Skip; no unnecessary rewrites; check reports skip / up to date |
-| I5 | Dry-run plan | `./install.sh --check` | `toolkit check` | Prints install plan (incl. binary versions on skip); **no** filesystem changes |
-| I6 | **Repair / mode change** | Change `catalog.json` `"mode"` or break a symlink; `toolkit install` | `TestMakePlan` / `TestRun` | Repairs assets/binaries when layout or mode no longer matches (replaces bash `--force`) |
+| I4 | Re-run unchanged | Run update again with same source commit | `toolkit update` / `toolkit update --dry-run` | Skip; no unnecessary rewrites; dry-run reports skip / up to date |
+| I5 | Dry-run plan | `./install.sh --check` | `toolkit update --dry-run` | Prints update plan (incl. binary versions on skip); **no** filesystem changes |
+| I6 | **Repair / mode change** | Change `catalog.json` `"mode"` or break a symlink; `toolkit update --yes` | `TestMakePlan` / `TestRun` | Repairs assets/binaries when layout or mode no longer matches (replaces bash `--force`) |
 | I7 | Legacy `~/.cursor/ai-toolkit` → `scripts/` | Start with `BIN_TARGET` as a symlink to repo `scripts/` (old layout); run install / migration | Covered in Go `TestRun` | `~/.cursor/ai-toolkit` becomes a real directory; `projects.registry`, `install-manifest.json`, `.env` preserved; outbound script/binary links into the clone |
 | I8 | Repair missing binaries | Link install, remove a managed binary entry, re-run install | Same | Repair restores missing per-script / binary entries without wiping state |
 
@@ -24,7 +24,7 @@ Automated coverage today: [`scripts/test_install_layout.sh`](../../scripts/test_
 
 | # | Scenario | How to run | Expect |
 |---|----------|------------|--------|
-| R1 | Default sync | `toolkit install` when assets change | Registered projects get rule sync via `internal/rules` |
+| R1 | Default sync | `toolkit update` when assets change | Registered projects get rule sync via `internal/rules` |
 | R2 | *(removed)* | — | Rule sync is automatic on asset install/repair; no disable flag |
 | R3 | *(removed)* | — | Same |
 | R4 | Attribution only | `./install.sh --check-attribution` or `toolkit attribution` | Prints CLI/IDE attribution status; no install |
@@ -63,4 +63,4 @@ Prefer `toolkit …`; `scripts/*_sum.sh` are deprecation shims. Reports use a Gi
 | 2 | I1–I8, R1–R4, U1–U2 |
 | 3 | R* via `toolkit rules` instead of `install-rules.sh` |
 | 4–5 | H1–H4 |
-| 6 | Curl path still satisfies I3 via thin `install.sh` → `toolkit install` |
+| 6 | Curl path still satisfies I3 via thin `install.sh` → `toolkit update --yes` |

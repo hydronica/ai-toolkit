@@ -1,10 +1,10 @@
-# Phase 2 — `toolkit install` (`cmd/toolkit/internal/install`)
+# Phase 2 — `toolkit update` (`cmd/toolkit/internal/install`)
 
 Port the `install.sh` / `uninstall.sh` core into `internal/install`. Rule sync is skipped with a warning until Phase 3.
 
 ## Goal
 
-`toolkit install` (flagless, catalog-driven) produces the same `~/.cursor/` tree as a typical bash install. Online users can still curl `install.sh`, which keeps doing the work in bash by default (dual-run). Mode comes from `catalog.json` (empty → link for local, copy online).
+`toolkit update` (catalog-driven install/refresh) produces the same `~/.cursor/` tree as a typical bash install. Online users curl `install.sh`, which execs `toolkit update --yes`. Mode comes from `catalog.json` (empty → link for local, copy online).
 
 ## Layout
 
@@ -22,8 +22,7 @@ Prefer a temp `HOME` (`t.Setenv`) and real files over a fake FS. HTTP tests over
 
 ## In scope
 
-- `toolkit install` — **no flags**; mode from `catalog.json`
-- `toolkit check` — print plan (binary versions shown when binaries skip)
+- `toolkit update` — plan + optional apply (`--dry-run`, `--yes`; prompt on TTY)
 - `toolkit attribution` — CLI/IDE status (`encoding/json`, no `jq`)
 - `toolkit uninstall` — `--purge-project-rules` only (Phase 2: warn, skip purge)
 - Asset link/copy for `commands`, `skills`, `agents`
@@ -53,7 +52,7 @@ Rule sync: skipped with warning until Phase 3 (`toolkit rules`).
 Each row below is a **`trial` case** (golden `Expected` on the resulting tree or plan), not a separate test file.
 
 - [x] Copy-mode and link-mode installs match bash for matrix rows I1–I2 (`TestRun`).
-- [x] Re-run unchanged → skip; `toolkit check` reports skip (I4, I5) (`TestMakePlan`).
+- [x] Re-run unchanged → skip; `toolkit update --dry-run` reports skip (I4, I5) (`TestMakePlan`).
 - [x] Catalog `mode` change (link→copy) repairs assets (replaces bash I6 `--force` for Go).
 - [x] Repair missing binary entry (I8).
 - [x] Legacy symlink migration preserves registry, manifest, `.env` (I7).

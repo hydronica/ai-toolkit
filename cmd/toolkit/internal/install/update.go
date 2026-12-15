@@ -1,7 +1,7 @@
-// Package update runs optional concurrent toolkit self-updates.
-package update
+package install
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"os"
@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/catalog"
-	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/install"
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/remote"
 )
 
@@ -41,26 +40,29 @@ type RepoStatus struct {
 	DefaultBranch string
 }
 
-// TriggerOpts configures MaybeStartAutoUpdate on ordinary toolkit commands.
-type TriggerOpts struct {
+// AutoUpdateTriggerOpts configures MaybeStartAutoUpdate on ordinary toolkit commands.
+type AutoUpdateTriggerOpts struct {
 	ToolkitDir string
 	State      catalog.State
 	GitHub     remote.GitHubRemote
 	Err        io.Writer
-	// Run, when set, replaces update.Run (tests only).
-	Run func(opts RunOpts) (Result, error)
+	// Update, when set, replaces Update (tests only).
+	Update func(opts UpdateOpts) (UpdateResult, error)
 }
 
-// RunOpts configures toolkit update.
-type RunOpts struct {
+// UpdateOpts configures toolkit update.
+type UpdateOpts struct {
 	ToolkitDir string
 	GitHub     remote.GitHubRemote
 	Out        io.Writer
 	Err        io.Writer
+	In         io.Reader // stdin for confirm; nil uses os.Stdin
+	Apply      bool      // --yes / -y: apply without prompt
+	DryRun     bool      // --dry-run / -d: print plan only (no apply)
 }
 
-// Result summarizes an update run.
-type Result struct {
+// UpdateResult summarizes an update run.
+type UpdateResult struct {
 	Applied bool
 	Message string
 }
@@ -128,9 +130,9 @@ func ResolveSourceRoot(state catalog.State, toolkitDir string) string {
 	return ""
 }
 
-// MaybeStartAutoUpdate runs fast guards and may start Run in a goroutine.
+// MaybeStartAutoUpdate runs fast guards and may start Update in a goroutine.
 // The returned wait function blocks until that check finishes (no-op when skipped).
-func MaybeStartAutoUpdate(opts TriggerOpts) (wait func(), err error) {
+func MaybeStartAutoUpdate(opts AutoUpdateTriggerOpts) (wait func(), err error) {
 	noop := func() {}
 	if os.Getenv(envNoAutoUpdate) == "1" {
 		return noop, nil
@@ -153,21 +155,22 @@ func MaybeStartAutoUpdate(opts TriggerOpts) (wait func(), err error) {
 			return noop, stampLastCheck(toolkitDir)
 		}
 	}
-	runOpts := RunOpts{
+	updateOpts := UpdateOpts{
 		ToolkitDir: toolkitDir,
 		GitHub:     opts.GitHub,
-		Out:        os.Stdout,
+		Out:        io.Discard,
 		Err:        opts.Err,
+		Apply:      true,
 	}
-	runFn := opts.Run
-	if runFn == nil {
-		runFn = Run
+	updateFn := opts.Update
+	if updateFn == nil {
+		updateFn = Update
 	}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if _, err := runFn(runOpts); err != nil {
+		if _, err := updateFn(updateOpts); err != nil {
 			w := opts.Err
 			if w == nil {
 				w = os.Stderr
@@ -200,12 +203,65 @@ func writeCleanupPrompt(w io.Writer, st RepoStatus, root string) {
 		fmt.Fprintf(w, "ai-toolkit auto-update skipped: checkout branch %q in %s (current: %q), then run toolkit update.\n",
 			st.DefaultBranch, root, st.Branch)
 	case RepoMissing:
-		fmt.Fprintf(w, "ai-toolkit auto-update skipped: local source not found; run toolkit install from your clone or set source_root in catalog.json.\n")
+		fmt.Fprintf(w, "ai-toolkit auto-update skipped: local source not found; run toolkit update --yes from your clone or set source_root in catalog.json.\n")
 	}
 }
 
-// Run checks for updates and applies them when needed.
-func Run(opts RunOpts) (Result, error) {
+func localRepoGate(state catalog.State, plan Plan, toolkitDir string) (root string, st RepoStatus) {
+	if plan.SourceKind == "local" {
+		root = plan.SourceRoot
+		if root == "" {
+			root = ResolveSourceRoot(state, toolkitDir)
+		}
+		return root, CheckLocalRepo(root)
+	}
+	if state.Source == "local" {
+		root = ResolveSourceRoot(state, toolkitDir)
+		return root, CheckLocalRepo(root)
+	}
+	return "", RepoStatus{Kind: RepoOK}
+}
+
+func confirmProceed(in io.Reader, out io.Writer) bool {
+	if in == nil {
+		in = os.Stdin
+	}
+	if out == nil {
+		out = os.Stdout
+	}
+	fmt.Fprint(out, "Proceed with update? [y/N] ")
+	sc := bufio.NewScanner(in)
+	if !sc.Scan() {
+		return false
+	}
+	line := strings.TrimSpace(sc.Text())
+	return line == "y" || line == "Y"
+}
+
+func stdinIsTTY(opts UpdateOpts) bool {
+	if opts.In != nil && opts.In != os.Stdin {
+		return false
+	}
+	fi, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+func snapshotFromState(state catalog.State, toolkitDir string) Snapshot {
+	return Snapshot{
+		Version:    state.Version,
+		Commit:     state.Commit,
+		Source:     state.Source,
+		Mode:       state.Mode,
+		SourceRoot: ResolveSourceRoot(state, toolkitDir),
+		Binaries:   state.Binaries,
+	}
+}
+
+// Update prints the install plan and optionally applies it (toolkit update).
+func Update(opts UpdateOpts) (UpdateResult, error) {
 	toolkitDir := opts.ToolkitDir
 	if toolkitDir == "" {
 		toolkitDir = catalog.DefaultToolkitDir()
@@ -218,6 +274,66 @@ func Run(opts RunOpts) (Result, error) {
 		errW = os.Stderr
 	}
 
+	if err := EnsureCatalogJSON(toolkitDir); err != nil {
+		return UpdateResult{}, err
+	}
+	state, err := catalog.LoadState(toolkitDir)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+
+	prior := snapshotFromState(state, toolkitDir)
+	plan, err := MakePlan(prior, opts.GitHub)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+
+	if opts.DryRun || !opts.Apply {
+		fmt.Fprint(out, FormatPlan(plan))
+	}
+
+	if opts.DryRun {
+		return UpdateResult{Message: "dry-run"}, nil
+	}
+
+	if !plan.NeedsWork() {
+		if state.Commit != "" {
+			fmt.Fprintln(out, "ai-toolkit is up to date.")
+		}
+		if err := stampLastCheck(toolkitDir); err != nil {
+			return UpdateResult{}, err
+		}
+		return UpdateResult{Message: "up to date"}, nil
+	}
+
+	localRoot, repoSt := localRepoGate(state, plan, toolkitDir)
+	if localRoot != "" && repoSt.Kind != RepoOK {
+		writeCleanupPrompt(errW, repoSt, localRoot)
+		_ = stampLastCheck(toolkitDir)
+		return UpdateResult{Message: "skipped"}, nil
+	}
+
+	apply := opts.Apply
+	if !apply {
+		prompt := stdinIsTTY(opts) || (opts.In != nil && opts.In != os.Stdin)
+		if prompt {
+			in := opts.In
+			if in == nil {
+				in = os.Stdin
+			}
+			if !confirmProceed(in, out) {
+				return UpdateResult{Message: "cancelled"}, nil
+			}
+			apply = true
+		} else {
+			return UpdateResult{Message: "dry-run"}, nil
+		}
+	}
+
+	return applyUpdate(opts, toolkitDir, out, errW)
+}
+
+func applyUpdate(opts UpdateOpts, toolkitDir string, out, errW io.Writer) (UpdateResult, error) {
 	checkStart := time.Now()
 	fmt.Fprintf(errW, "ai-toolkit: checking for updates...\n")
 	defer func() {
@@ -226,20 +342,17 @@ func Run(opts RunOpts) (Result, error) {
 
 	release, acquired, err := acquireLock(toolkitDir)
 	if err != nil {
-		return Result{}, err
+		return UpdateResult{}, err
 	}
 	if !acquired {
 		fmt.Fprintln(errW, "ai-toolkit: update check skipped (already in progress).")
-		return Result{Message: "skipped"}, nil
+		return UpdateResult{Message: "skipped"}, nil
 	}
 	defer release()
 
 	state, err := catalog.LoadState(toolkitDir)
 	if err != nil {
-		return Result{}, err
-	}
-	if state.Commit == "" {
-		return Result{}, fmt.Errorf("toolkit is not installed; run toolkit install first")
+		return UpdateResult{}, err
 	}
 
 	if state.Source == "local" {
@@ -248,48 +361,41 @@ func Run(opts RunOpts) (Result, error) {
 		if st.Kind != RepoOK {
 			writeCleanupPrompt(errW, st, root)
 			_ = stampLastCheck(toolkitDir)
-			return Result{Message: "skipped"}, nil
+			return UpdateResult{Message: "skipped"}, nil
 		}
 		cmd := exec.Command("git", "-C", root, "pull", "--ff-only")
 		cmd.Stdout = out
 		cmd.Stderr = errW
 		if err := cmd.Run(); err != nil {
-			return Result{}, fmt.Errorf("git pull --ff-only: %w", err)
+			return UpdateResult{}, fmt.Errorf("git pull --ff-only: %w", err)
 		}
 	}
 
-	prior := install.Snapshot{
-		Version:    state.Version,
-		Commit:     state.Commit,
-		Source:     state.Source,
-		Mode:       state.Mode,
-		SourceRoot: ResolveSourceRoot(state, toolkitDir),
-		Binaries:   state.Binaries,
-	}
-	plan, err := install.MakePlan(prior, opts.GitHub)
+	prior := snapshotFromState(state, toolkitDir)
+	plan, err := MakePlan(prior, opts.GitHub)
 	if err != nil {
-		return Result{}, err
+		return UpdateResult{}, err
 	}
-	if plan.AssetsAction == "skip" && plan.BinariesAction == "skip" {
+	if !plan.NeedsWork() {
 		fmt.Fprintln(out, "ai-toolkit is up to date.")
 		if err := stampLastCheck(toolkitDir); err != nil {
-			return Result{}, err
+			return UpdateResult{}, err
 		}
-		return Result{Message: "up to date"}, nil
+		return UpdateResult{Message: "up to date"}, nil
 	}
 
-	result, err := install.Run(plan)
+	result, err := Run(plan)
 	if err != nil {
-		return Result{}, err
+		return UpdateResult{}, err
 	}
 	if err := mergeInstallIntoCatalog(toolkitDir, result); err != nil {
-		return Result{}, err
+		return UpdateResult{}, err
 	}
 	fmt.Fprintln(out, "ai-toolkit update complete.")
-	return Result{Applied: true, Message: "updated"}, nil
+	return UpdateResult{Applied: true, Message: "updated"}, nil
 }
 
-func mergeInstallIntoCatalog(toolkitDir string, result install.Snapshot) error {
+func mergeInstallIntoCatalog(toolkitDir string, result Snapshot) error {
 	state, err := catalog.LoadState(toolkitDir)
 	if err != nil {
 		return err
@@ -322,15 +428,20 @@ func acquireLock(toolkitDir string) (release func(), acquired bool, err error) {
 	}
 	path := filepath.Join(toolkitDir, lockFileName)
 	if tryCreateLock(path) {
-		return func() { _ = os.Remove(path) }, true, nil
+		return releaseLock(toolkitDir), true, nil
 	}
 	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) > lockStale {
 		_ = os.Remove(path)
 		if tryCreateLock(path) {
-			return func() { _ = os.Remove(path) }, true, nil
+			return releaseLock(toolkitDir), true, nil
 		}
 	}
 	return func() {}, false, nil
+}
+
+func releaseLock(toolkitDir string) func() {
+	path := filepath.Join(toolkitDir, lockFileName)
+	return func() { _ = os.Remove(path) }
 }
 
 func tryCreateLock(path string) bool {
@@ -341,9 +452,4 @@ func tryCreateLock(path string) bool {
 	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
 	_ = f.Close()
 	return true
-}
-
-func isSymlink(path string) bool {
-	st, err := os.Lstat(path)
-	return err == nil && st.Mode()&os.ModeSymlink != 0
 }

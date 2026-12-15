@@ -1,4 +1,4 @@
-Install ai-toolkit Cursor rules into the **open project** at `.cursor/rules/ai-toolkit/`, filtered by detected language stacks and org rules from `DefaultManifest()` in the toolkit. Registers the project in `~/.cursor/ai-toolkit/catalog.json` for automatic sync on future `toolkit install` runs.
+Install ai-toolkit Cursor rules into the **open project** at `.cursor/rules/ai-toolkit/`, filtered by detected language stacks and org rules from `DefaultManifest()` in the toolkit. Registers the project in `~/.cursor/ai-toolkit/catalog.json` for automatic sync on future `toolkit update` runs.
 
 ## Steps
 
@@ -6,13 +6,13 @@ Install ai-toolkit Cursor rules into the **open project** at `.cursor/rules/ai-t
 
 2. **Run rules install** from the project (or with a path argument):
    - Prefer: `toolkit rules install` (auto-detects stacks from `go.mod`, `bruno.json`, and similar markers)
-   - If `toolkit` is missing, instruct the user to run `install.sh` or `go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest` then `toolkit install`.
+   - If `toolkit` is missing, instruct the user to run `install.sh` or `go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest` then `toolkit update --yes`.
    - Use `toolkit rules install --dry-run` when the user wants to preview what would be installed.
    - Link vs copy comes from the global `"mode"` in `catalog.json` (empty mode links when the rules source is local).
 
 3. **Registry and multi-project commands** (when the user asks to manage or sync across projects):
    - **List:** `toolkit rules list`
-   - **Sync all registered:** `toolkit rules sync` (also runs automatically after `toolkit install` when assets change)
+   - **Sync all registered:** `toolkit rules sync` (also runs automatically after `toolkit update` when assets change)
    - **Unregister:** `toolkit rules unregister <project-dir>` (rules on disk unchanged)
    - **Purge one project:** `toolkit rules purge <project-dir>`
    - **Purge all registered:** `toolkit rules purge --purge-all` (or `toolkit uninstall --purge-project-rules` before global uninstall)

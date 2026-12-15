@@ -15,7 +15,7 @@ How Cursor discovers and loads ai-toolkit assets — install paths, rules (proje
 | User rules | **Settings → Rules → User Rules** (UI) | Not installed by `install.sh` — see [Where user rules are stored](#where-user-rules-are-stored) |
 | Project rules | *(per project)* | **Project-scoped** `.mdc` — see below |
 
-Skills and commands work globally after `install.sh` / `toolkit install`. **Project rules** are installed per repo with `toolkit rules install` or the **`install_rules`** command.
+Skills and commands work globally after `install.sh` / `toolkit update`. **Project rules** are installed per repo with `toolkit rules install` or the **`install_rules`** command.
 
 ## Where user rules are stored
 
@@ -89,7 +89,7 @@ toolkit rules list
 toolkit rules sync
 ```
 
-Re-running **`toolkit install`** updates `~/.cursor/ai-toolkit/rules-source/` and syncs all registered projects when assets change.
+Re-running **`toolkit update`** updates `~/.cursor/ai-toolkit/rules-source/` and syncs all registered projects when assets change.
 
 **Registry** — `~/.cursor/ai-toolkit/catalog.json` (`projects` array). Legacy `projects.registry` is imported once when `catalog.json` is missing ([jq](https://jqlang.org/) required for that migration).
 
@@ -154,7 +154,7 @@ Team Rules → Project Rules → User Rules ([Team Rules](https://cursor.com/doc
 | `<project>/.cursor/rules/ai-toolkit/` | Installed rules per project |
 
 - **Register:** default on `toolkit rules install`.
-- **Sync:** `toolkit install` runs rule sync when assets change.
+- **Sync:** `toolkit update` runs rule sync when assets change.
 - **Unregister:** `toolkit rules unregister <dir>` (files stay on disk).
 - **Purge:** `toolkit rules purge <dir>` or `toolkit rules purge --purge-all`.
 - **Uninstall:** `toolkit uninstall` (or `uninstall.sh`) removes global toolkit files; add `--purge-project-rules` to remove project rules too. Default uninstall leaves link-mode symlinks dangling once `rules-source/` is gone.
