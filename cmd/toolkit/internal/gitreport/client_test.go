@@ -10,6 +10,34 @@ import (
 	"github.com/hydronica/trial"
 )
 
+func TestNewClient(t *testing.T) {
+	type expected struct {
+		Nil   bool
+		Token string
+	}
+	fn := func(usePAT bool) (expected, error) {
+		t.Setenv("GH_PAT", "")
+		t.Setenv("GH_TOKEN", "")
+		t.Setenv("GITHUB_TOKEN", "")
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("PATH", "/usr/bin:/bin")
+		if usePAT {
+			t.Setenv("GH_PAT", "pat-only")
+		}
+		c := NewClient()
+		if c == nil {
+			return expected{Nil: true}, nil
+		}
+		return expected{Token: c.Token}, nil
+	}
+	cases := trial.Cases[bool, expected]{
+		"GH_PAT without gh binary": {Input: true, Expected: expected{Token: "pat-only"}},
+		"no token returns nil client": {Input: false, Expected: expected{Nil: true}},
+	}
+	trial.New(fn, cases).SubTest(t)
+}
+
 func TestResolveToken(t *testing.T) {
 	type env struct {
 		GHPAT       string

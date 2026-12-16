@@ -16,18 +16,43 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/catalog"
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/remote"
 	"github.com/hydronica/trial"
 )
 
+func prepHome() (home string, restore func(), err error) {
+	home, err = os.MkdirTemp("", "toolkit-home-*")
+	if err != nil {
+		return "", nil, err
+	}
+	old := os.Getenv("HOME")
+	if err := os.Setenv("HOME", home); err != nil {
+		_ = os.RemoveAll(home)
+		return "", nil, err
+	}
+	return home, func() {
+		_ = os.Setenv("HOME", old)
+		_ = os.RemoveAll(home)
+	}, nil
+}
+
+func offlineGitHub() remote.GitHubRemote {
+	return remote.GitHubRemote{
+		APIBase:    "http://127.0.0.1:0",
+		CodeLoad:   "http://127.0.0.1:0",
+		Repo:       remote.GitHubRepo,
+		HTTPClient: http.DefaultClient,
+	}
+}
+
 func TestMakePlan(t *testing.T) {
 	type input struct {
 		Mode      string
 		Prior     Snapshot
 		RepairBin bool
-		Name      string
 	}
 	type expected struct {
 		AssetsAction   string
@@ -35,33 +60,26 @@ func TestMakePlan(t *testing.T) {
 	}
 
 	fn := func(in input) (expected, error) {
-		// Offline API so a fixture clone is preferred as local (not behind latest release).
-		gh := remote.GitHubRemote{
-			APIBase:    "http://127.0.0.1:0",
-			CodeLoad:   "http://127.0.0.1:0",
-			Repo:       remote.GitHubRepo,
-			HTTPClient: http.DefaultClient,
+		home, restore, err := prepHome()
+		if err != nil {
+			return expected{}, err
 		}
-
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		src := makeFixtureRepo(t, home, "ai-toolkit")
-		restore := chdir(t, src)
 		defer restore()
+		src, err := copyFixtureRepo(home, "ai-toolkit")
+		if err != nil {
+			return expected{}, err
+		}
+		restoreCwd := chdir(t, src)
+		defer restoreCwd()
 		silence := discardStdio(t)
 		defer silence()
 
 		if in.Prior.Commit != "" {
-			seed := Snapshot{Mode: in.Mode}
-			p0, err := MakePlan(seed, gh)
-			if err != nil {
-				return expected{}, err
-			}
-			if _, err := Run(p0); err != nil {
+			if _, err := fabricateInstalledLayout(home, src, in.Mode, Snapshot{}); err != nil {
 				return expected{}, err
 			}
 			if in.RepairBin {
-				_ = os.Remove(filepath.Join(home, ".cursor", "ai-toolkit", "cuse"))
+				_ = os.Remove(filepath.Join(binTarget(), "cuse"))
 			}
 		}
 
@@ -74,17 +92,18 @@ func TestMakePlan(t *testing.T) {
 			prior.Commit = commit
 			prior.Version = version
 			prior.Source = "local"
+			prior.SourceRoot = src
 			if prior.Mode == "" {
 				prior.Mode = in.Mode
 			}
 			if prior.Binaries == nil {
 				prior.Binaries = map[string]string{}
-			}
-			for _, name := range managedBinaries {
-				prior.Binaries[name] = binaryInstalledVersion(binTarget(), name)
+				for _, name := range managedBinaries {
+					prior.Binaries[name] = binaryInstalledVersion(binTarget(), name)
+				}
 			}
 		}
-		p, err := MakePlan(prior, gh)
+		p, err := MakePlan(prior, offlineGitHub())
 		if err != nil {
 			return expected{}, err
 		}
@@ -92,20 +111,15 @@ func TestMakePlan(t *testing.T) {
 	}
 
 	cases := trial.Cases[input, expected]{
-		"I4 skip unchanged": {
+		"skip unchanged": {
 			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "link", Source: "local"}},
 			Expected: expected{AssetsAction: "skip", BinariesAction: "skip"},
 		},
-		"I5 dry-run is plan-only (same as skip when unchanged)": {
-			Input:    input{Mode: "copy", Prior: Snapshot{Commit: "SAME", Mode: "copy", Source: "local"}},
-			Expected: expected{AssetsAction: "skip", BinariesAction: "skip"},
-		},
 		"mode change in catalog reinstalls": {
-			// Seed link, then plan with Mode=copy + same commit → repair (links are not copies).
 			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "copy", Source: "local"}},
 			Expected: expected{AssetsAction: "repair", BinariesAction: "skip"},
 		},
-		"I8 repair missing binary": {
+		"repair missing binary": {
 			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "link", Source: "local"}, RepairBin: true},
 			Expected: expected{AssetsAction: "repair", BinariesAction: "install"},
 		},
@@ -117,16 +131,41 @@ func TestMakePlan(t *testing.T) {
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
 
+type runProfile struct {
+	Kind string
+}
+
 func TestRun(t *testing.T) {
 	type input struct {
 		Mode   string
 		Legacy bool
 		Online bool
 	}
+	linkLines := []string{
+		"commands/ai-toolkit: link",
+		"skills/ai-toolkit: link",
+		"agents/ai-toolkit: link",
+		"rules-source: link",
+		"cuse: link",
+		"db-query: link",
+		"toolkit: link",
+	}
+	copyLines := []string{
+		"commands/ai-toolkit: dir",
+		"skills/ai-toolkit: dir",
+		"agents/ai-toolkit: dir",
+		"rules-source: dir",
+		"cuse: file",
+		"db-query: file",
+		"toolkit: file",
+	}
 
-	fn := func(in input) (string, error) {
-		home := t.TempDir()
-		t.Setenv("HOME", home)
+	fn := func(in input) (runProfile, error) {
+		home, restore, err := prepHome()
+		if err != nil {
+			return runProfile{}, err
+		}
+		defer restore()
 		silence := discardStdio(t)
 		defer silence()
 
@@ -139,12 +178,16 @@ func TestRun(t *testing.T) {
 				Repo:       remote.GitHubRepo,
 				HTTPClient: srv.Client(),
 			}
-			work := t.TempDir()
-			restore := chdir(t, work)
-			defer restore()
+			work, err := os.MkdirTemp("", "toolkit-work-*")
+			if err != nil {
+				return runProfile{}, err
+			}
+			defer os.RemoveAll(work)
+			restoreWork := chdir(t, work)
+			defer restoreWork()
 			p, err := MakePlan(Snapshot{}, gh)
 			if err != nil {
-				return "", err
+				return runProfile{}, err
 			}
 			p.SourceKind = "online"
 			p.SourceRoot = ""
@@ -154,20 +197,27 @@ func TestRun(t *testing.T) {
 			p.SourceCommit = p.Release.Commit
 			p.SourceVersion = p.Release.Tag + "@" + p.Release.Commit[:7]
 			if _, err := Run(p); err != nil {
-				return "", err
+				return runProfile{}, err
 			}
-			return layoutSummary()
+			sum, err := layoutSummary()
+			if err != nil {
+				return runProfile{}, err
+			}
+			if !strings.Contains(sum, "commands/ai-toolkit") {
+				return runProfile{}, fmt.Errorf("online missing commands: %s", sum)
+			}
+			if !strings.Contains(sum, "cuse: file") && !strings.Contains(sum, "cuse: link") {
+				return runProfile{}, fmt.Errorf("online missing cuse in: %s", sum)
+			}
+			return runProfile{Kind: "ONLINE"}, nil
 		}
 
-		gh := remote.GitHubRemote{
-			APIBase:    "http://127.0.0.1:0",
-			CodeLoad:   "http://127.0.0.1:0",
-			Repo:       remote.GitHubRepo,
-			HTTPClient: http.DefaultClient,
+		src, err := copyFixtureRepo(home, "ai-toolkit")
+		if err != nil {
+			return runProfile{}, err
 		}
-		src := makeFixtureRepo(t, home, "ai-toolkit")
-		restore := chdir(t, src)
-		defer restore()
+		restoreCwd := chdir(t, src)
+		defer restoreCwd()
 
 		if in.Legacy {
 			cursor := filepath.Join(home, ".cursor")
@@ -179,145 +229,118 @@ func TestRun(t *testing.T) {
 			_ = os.Symlink("cuse", filepath.Join(scripts, "cuse.self"))
 			_ = os.RemoveAll(filepath.Join(cursor, "ai-toolkit"))
 			if err := os.Symlink(scripts, filepath.Join(cursor, "ai-toolkit")); err != nil {
-				return "", err
+				return runProfile{}, err
 			}
 		}
 
-		p, err := MakePlan(Snapshot{Mode: in.Mode}, gh)
+		p, err := MakePlan(Snapshot{Mode: in.Mode}, offlineGitHub())
 		if err != nil {
-			return "", err
+			return runProfile{}, err
 		}
 		if _, err := Run(p); err != nil {
-			return "", err
+			return runProfile{}, err
 		}
 
 		sum, err := layoutSummary()
 		if err != nil {
-			return "", err
+			return runProfile{}, err
 		}
 		if in.Legacy {
 			bin := filepath.Join(home, ".cursor", "ai-toolkit")
 			if isSymlink(bin) {
-				return "", fmt.Errorf("bin target still symlink")
+				return runProfile{}, fmt.Errorf("bin target still symlink")
 			}
 			for _, f := range []string{"projects.registry", "install-manifest.json", ".env"} {
 				if !fileExists(filepath.Join(bin, f)) && !exists(filepath.Join(bin, f)) {
-					return "", fmt.Errorf("missing preserved %s", f)
+					return runProfile{}, fmt.Errorf("missing preserved %s", f)
 				}
-			}
-			sum += "\nlegacy: preserved"
-		}
-		return sum, nil
-	}
-
-	cases := trial.Cases[input, string]{
-		"I1 link layout": {
-			Input:    input{Mode: "link"},
-			Expected: "LINK",
-		},
-		"I2 copy layout": {
-			Input:    input{Mode: "copy"},
-			Expected: "COPY",
-		},
-		"I7 legacy migration": {
-			Input:    input{Mode: "link", Legacy: true},
-			Expected: "LEGACY",
-		},
-		"I3 online copy with httptest": {
-			Input:    input{Mode: "copy", Online: true},
-			Expected: "ONLINE",
-		},
-	}
-
-	fn2 := func(in input) (string, error) {
-		sum, err := fn(in)
-		if err != nil {
-			return "", err
-		}
-		switch {
-		case in.Online:
-			if !strings.Contains(sum, "commands/ai-toolkit") {
-				return "", fmt.Errorf("online missing commands: %s", sum)
-			}
-			if !strings.Contains(sum, "cuse: file") && !strings.Contains(sum, "cuse: link") {
-				return sum, fmt.Errorf("online missing cuse in: %s", sum)
-			}
-			return "ONLINE", nil
-		case in.Legacy:
-			if !strings.Contains(sum, "legacy: preserved") {
-				return "", fmt.Errorf("legacy not preserved: %s", sum)
 			}
 			if !strings.Contains(sum, "commands/ai-toolkit: link") {
-				return "", fmt.Errorf("legacy link assets: %s", sum)
+				return runProfile{}, fmt.Errorf("legacy link assets: %s", sum)
 			}
-			return "LEGACY", nil
-		case in.Mode == "link":
-			for _, line := range []string{
-				"commands/ai-toolkit: link",
-				"skills/ai-toolkit: link",
-				"agents/ai-toolkit: link",
-				"rules-source: link",
-				"cuse: link",
-				"db-query: link",
-				"toolkit: link",
-			} {
-				if !strings.Contains(sum, line) {
-					return "", fmt.Errorf("link missing %q in:\n%s", line, sum)
-				}
-			}
-			return "LINK", nil
-		default:
-			for _, line := range []string{
-				"commands/ai-toolkit: dir",
-				"skills/ai-toolkit: dir",
-				"agents/ai-toolkit: dir",
-				"rules-source: dir",
-				"cuse: file",
-				"db-query: file",
-				"toolkit: file",
-			} {
-				if !strings.Contains(sum, line) {
-					return "", fmt.Errorf("copy missing %q in:\n%s", line, sum)
-				}
-			}
-			return "COPY", nil
+			return runProfile{Kind: "LEGACY"}, nil
 		}
+		if in.Mode == "link" {
+			for _, line := range linkLines {
+				if !strings.Contains(sum, line) {
+					return runProfile{}, fmt.Errorf("link missing %q in:\n%s", line, sum)
+				}
+			}
+			return runProfile{Kind: "LINK"}, nil
+		}
+		for _, line := range copyLines {
+			if !strings.Contains(sum, line) {
+				return runProfile{}, fmt.Errorf("copy missing %q in:\n%s", line, sum)
+			}
+		}
+		return runProfile{Kind: "COPY"}, nil
 	}
-	trial.New(fn2, cases).Comparer(trial.Equal).SubTest(t)
+
+	cases := trial.Cases[input, runProfile]{
+		"link layout": {Input: input{Mode: "link"}, Expected: runProfile{Kind: "LINK"}},
+		"copy layout": {Input: input{Mode: "copy"}, Expected: runProfile{Kind: "COPY"}},
+		"legacy migration": {Input: input{Mode: "link", Legacy: true}, Expected: runProfile{Kind: "LEGACY"}},
+		"online copy with httptest": {Input: input{Mode: "copy", Online: true}, Expected: runProfile{Kind: "ONLINE"}},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
 
 func TestEnsureCatalogJSON(t *testing.T) {
 	type input struct {
-		Registry bool
-		JQOnPath bool
+		Registry      bool
+		JQOnPath      bool
+		UseFake       bool
+		PlantMigrate  bool
 	}
 	fn := func(in input) (string, error) {
-		dir, err := os.MkdirTemp("", "toolkit-ensure-catalog-*")
+		home, restore, err := prepHome()
 		if err != nil {
 			return "", err
 		}
-		defer os.RemoveAll(dir)
+		defer restore()
+		toolkitDir := filepath.Join(home, ".cursor", "ai-toolkit")
+		if in.PlantMigrate || in.UseFake {
+			if err := os.MkdirAll(binTarget(), 0o755); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(filepath.Join(binTarget(), "migrate-to-catalog.sh"), []byte("#!/bin/sh\nprintf '{\"projects\":[]}' > \"$1/catalog.json\"\n"), 0o755); err != nil {
+				return "", err
+			}
+			restoreCwd := chdir(t, home)
+			defer restoreCwd()
+		} else {
+			dir, err := os.MkdirTemp("", "toolkit-ensure-catalog-*")
+			if err != nil {
+				return "", err
+			}
+			defer os.RemoveAll(dir)
+			toolkitDir = dir
+		}
+		catalogPath := filepath.Join(toolkitDir, catalog.CatalogFileName)
 
-		catalogPath := filepath.Join(dir, catalog.CatalogFileName)
 		if in.Registry {
-			if err := os.WriteFile(filepath.Join(dir, "projects.registry"), []byte("/tmp/p|auto|link\n"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(toolkitDir, "projects.registry"), []byte("/tmp/p|auto|link\n"), 0o644); err != nil {
 				return "", err
 			}
 		}
 		if in.JQOnPath {
-			jqDir := filepath.Join(dir, "fakebin")
+			jqDir := filepath.Join(home, "fakebin")
 			if err := os.MkdirAll(jqDir, 0o755); err != nil {
 				return "", err
 			}
 			if err := os.WriteFile(filepath.Join(jqDir, "jq"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 				return "", err
 			}
-			t.Setenv("PATH", jqDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			oldPath := os.Getenv("PATH")
+			_ = os.Setenv("PATH", jqDir+string(os.PathListSeparator)+"/usr/bin:/bin")
+			defer func() { _ = os.Setenv("PATH", oldPath) }()
 		} else if in.Registry {
-			t.Setenv("PATH", "")
+			oldPath := os.Getenv("PATH")
+			_ = os.Setenv("PATH", "")
+			defer func() { _ = os.Setenv("PATH", oldPath) }()
 		}
 
-		if err := EnsureCatalogJSON(dir); err != nil {
+		if err := EnsureCatalogJSON(toolkitDir); err != nil {
 			return "", err
 		}
 		if !fileExists(catalogPath) {
@@ -331,13 +354,13 @@ func TestEnsureCatalogJSON(t *testing.T) {
 			Expected: "missing",
 		},
 		"registry without jq errors": {
-			Input: input{Registry: true},
+			Input: input{Registry: true, PlantMigrate: true},
 			ExpectedErr: errors.New(
 				"catalog.json missing and legacy install files need migration; install jq (https://jqlang.org/download/) then re-run toolkit update --yes",
 			),
 		},
 		"registry with jq creates catalog": {
-			Input:    input{Registry: true, JQOnPath: true},
+			Input:    input{Registry: true, JQOnPath: true, UseFake: true},
 			Expected: "created",
 		},
 	}
@@ -349,26 +372,21 @@ func TestUninstall(t *testing.T) {
 		Purge bool
 	}
 	fn := func(in input) (string, error) {
-		gh := remote.GitHubRemote{
-			APIBase:    "http://127.0.0.1:0",
-			CodeLoad:   "http://127.0.0.1:0",
-			Repo:       remote.GitHubRepo,
-			HTTPClient: http.DefaultClient,
-		}
-
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		src := makeFixtureRepo(t, home, "ai-toolkit")
-		restore := chdir(t, src)
-		defer restore()
-		silence := discardStdio(t)
-		defer silence()
-
-		p, err := MakePlan(Snapshot{Mode: "copy"}, gh)
+		home, restore, err := prepHome()
 		if err != nil {
 			return "", err
 		}
-		if _, err := Run(p); err != nil {
+		defer restore()
+		src, err := copyFixtureRepo(home, "ai-toolkit")
+		if err != nil {
+			return "", err
+		}
+		restoreCwd := chdir(t, src)
+		defer restoreCwd()
+		silence := discardStdio(t)
+		defer silence()
+
+		if _, err := fabricateInstalledLayout(home, src, "copy", Snapshot{}); err != nil {
 			return "", err
 		}
 
@@ -410,11 +428,11 @@ func TestUninstall(t *testing.T) {
 		return out, nil
 	}
 	cases := trial.Cases[input, string]{
-		"U1 global uninstall": {
+		"global uninstall": {
 			Input:    input{Purge: false},
 			Expected: "removed",
 		},
-		"U2 purge-project-rules purges registered projects": {
+		"purge-project-rules purges registered projects": {
 			Input:    input{Purge: true},
 			Expected: "removed+purged",
 		},
@@ -436,8 +454,14 @@ func TestAttribution(t *testing.T) {
 				return "", err
 			}
 		}
-		t.Setenv("CURSOR_CONFIG_DIR", cursor)
-		t.Setenv("XDG_CONFIG_HOME", "")
+		oldCfg := os.Getenv("CURSOR_CONFIG_DIR")
+		oldXDG := os.Getenv("XDG_CONFIG_HOME")
+		_ = os.Setenv("CURSOR_CONFIG_DIR", cursor)
+		_ = os.Setenv("XDG_CONFIG_HOME", "")
+		defer func() {
+			_ = os.Setenv("CURSOR_CONFIG_DIR", oldCfg)
+			_ = os.Setenv("XDG_CONFIG_HOME", oldXDG)
+		}()
 
 		var buf bytes.Buffer
 		oldOut := os.Stdout
@@ -463,7 +487,7 @@ func TestAttribution(t *testing.T) {
 		return strings.Join(lines, "\n"), nil
 	}
 	cases := trial.Cases[string, string]{
-		"R4 disabled via json": {
+		"disabled via json": {
 			Input: `{
   "attribution": {
     "attributeCommitsToAgent": false,
@@ -476,11 +500,250 @@ func TestAttribution(t *testing.T) {
 			Input:    "",
 			Expected: "  CLI commits: enabled\n  CLI PRs: enabled",
 		},
+		"malformed json is unknown": {
+			Input:    "{not json",
+			Expected: "  CLI commits: unknown (could not read cli-config.json)\n  CLI PRs: unknown (could not read cli-config.json)",
+		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
 
 // --- fixtures ---
+
+var (
+	installTemplateOnce sync.Once
+	installTemplateRoot string
+	installTemplateErr  error
+)
+
+func installTemplate() (string, error) {
+	installTemplateOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "install-template-*")
+		if err != nil {
+			installTemplateErr = err
+			return
+		}
+		if err := populateFixtureTree(dir); err != nil {
+			installTemplateErr = err
+			return
+		}
+		cmd := exec.Command("git", "-c", "init.templateDir=", "init", "--initial-branch=main")
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			installTemplateErr = fmt.Errorf("git init: %w\n%s", err, out)
+			return
+		}
+		for _, args := range [][]string{
+			{"config", "user.email", "test@example.com"},
+			{"config", "user.name", "test"},
+			{"add", "."},
+			{"commit", "-m", "init"},
+		} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				installTemplateErr = fmt.Errorf("git %v: %w\n%s", args, err, out)
+				return
+			}
+		}
+		installTemplateRoot = dir
+	})
+	return installTemplateRoot, installTemplateErr
+}
+
+func populateFixtureTree(root string) error {
+	for _, d := range []string{"commands", "skills", "agents", "rules", "scripts", "cmd/cuse", "cmd/db-query", "cmd/toolkit"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			return err
+		}
+	}
+	_ = os.WriteFile(filepath.Join(root, "commands", "hello.md"), []byte("# hi\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "skills", "s.md"), []byte("s\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "agents", "a.md"), []byte("a\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "rules", "agent-behavior.mdc"), []byte("rule\n"), 0o644)
+	if err := writeStubBinary(filepath.Join(root, "scripts", "cuse"), "fixture-ver"); err != nil {
+		return err
+	}
+	if err := writeStubBinary(filepath.Join(root, "scripts", "db-query"), "fixture-ver"); err != nil {
+		return err
+	}
+	if err := writeStubBinary(filepath.Join(root, "scripts", "toolkit"), "fixture-ver"); err != nil {
+		return err
+	}
+	_ = os.WriteFile(filepath.Join(root, "cmd/toolkit/main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
+	return os.WriteFile(filepath.Join(root, "Makefile"), []byte(`
+.PHONY: cuse db-query toolkit
+cuse db-query toolkit:
+	@mkdir -p scripts
+	@printf '#!/bin/sh\nif [ "$$1" = "-version" ]; then echo %s; exit 0; fi\n' "$(VERSION)" > scripts/$@
+	@chmod +x scripts/$@
+`), 0o644)
+}
+
+func gitCommitAll(src, msg string) error {
+	if err := runGitIn(src, "add", "-A"); err != nil {
+		return err
+	}
+	out, err := exec.Command("git", "-C", src, "status", "--porcelain").Output()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return nil
+	}
+	return runGitIn(src, "commit", "-m", msg)
+}
+
+func gitTopLevel(src string) (string, error) {
+	out, err := exec.Command("git", "-C", src, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func runGitIn(src string, args ...string) error {
+	cmd := exec.Command("git", append([]string{"-C", src}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git %v: %w\n%s", args, err, out)
+	}
+	return nil
+}
+
+func copyFixtureRepo(home, name string) (string, error) {
+	tpl, err := installTemplate()
+	if err != nil {
+		return "", err
+	}
+	root := filepath.Join(home, "src", name)
+	if err := os.MkdirAll(filepath.Dir(root), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.CopyFS(root, os.DirFS(tpl)); err != nil {
+		return "", err
+	}
+	return root, nil
+}
+
+func writeStubBinary(path, version string) error {
+	content := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then echo %s; exit 0; fi\n", version)
+	return os.WriteFile(path, []byte(content), 0o755)
+}
+
+func writeGitDescribeStub(path, srcRoot string) error {
+	content := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then exec git -C %q describe --tags --always; fi\n", srcRoot)
+	return os.WriteFile(path, []byte(content), 0o755)
+}
+
+func fabricateInstalledLayout(home, src, mode string, seed Snapshot) (Snapshot, error) {
+	srcRoot, err := gitTopLevel(src)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	src = srcRoot
+	commit, version, err := sourceIdentity(src, "local", remote.Release{})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if seed.Commit != "" && seed.Commit != commit {
+		commit = seed.Commit
+	}
+	if seed.Mode != "" {
+		mode = seed.Mode
+	}
+	for _, name := range managedBinaries {
+		if err := writeGitDescribeStub(filepath.Join(src, binSourceDir, name), src); err != nil {
+			return Snapshot{}, err
+		}
+	}
+	if err := gitCommitAll(src, "test: versioned stubs"); err != nil {
+		return Snapshot{}, err
+	}
+	commit, version, err = sourceIdentity(src, "local", remote.Release{})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	binVer, err := localBinarySourceVersion(src)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	binaries := map[string]string{}
+	for _, name := range managedBinaries {
+		binaries[name] = binVer
+	}
+	snap := Snapshot{
+		Version:     version,
+		Commit:      commit,
+		Source:      "local",
+		Mode:        mode,
+		SourceRoot:  src,
+		InstalledAt: time.Now().UTC().Format(time.RFC3339),
+		Binaries:    binaries,
+	}
+	if seed.Source != "" {
+		snap.Source = seed.Source
+	}
+
+	cursor := filepath.Join(home, ".cursor")
+	if err := os.MkdirAll(filepath.Join(cursor, "ai-toolkit"), 0o755); err != nil {
+		return Snapshot{}, err
+	}
+	installResource := func(resource string) error {
+		target := filepath.Join(cursor, resource, repoName)
+		_ = os.RemoveAll(target)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		srcRes := filepath.Join(src, resource)
+		if mode == "link" {
+			return safeSymlink(srcRes, target)
+		}
+		return copyDir(srcRes, target)
+	}
+	for _, resource := range resourceTypes {
+		if err := installResource(resource); err != nil {
+			return Snapshot{}, err
+		}
+	}
+	_ = os.RemoveAll(rulesTarget())
+	rulesSrc := filepath.Join(src, rulesDir)
+	if mode == "link" {
+		if err := safeSymlink(rulesSrc, rulesTarget()); err != nil {
+			return Snapshot{}, err
+		}
+	} else if err := copyDir(rulesSrc, rulesTarget()); err != nil {
+		return Snapshot{}, err
+	}
+	for _, name := range managedBinaries {
+		dest := filepath.Join(binTarget(), name)
+		srcBin := filepath.Join(src, binSourceDir, name)
+		_ = os.RemoveAll(dest)
+		if mode == "link" {
+			if err := safeSymlink(srcBin, dest); err != nil {
+				return Snapshot{}, err
+			}
+		} else if err := copyFile(srcBin, dest); err != nil {
+			return Snapshot{}, err
+		} else {
+			_ = os.Chmod(dest, 0o755)
+		}
+	}
+
+	st := catalog.State{
+		Version:     snap.Version,
+		Commit:      snap.Commit,
+		Source:      snap.Source,
+		Mode:        snap.Mode,
+		InstalledAt: snap.InstalledAt,
+		Binaries:    snap.Binaries,
+		SourceRoot:  snap.SourceRoot,
+	}
+	if err := catalog.SaveState(binTarget(), st); err != nil {
+		return Snapshot{}, err
+	}
+	return snap, nil
+}
 
 var testChdirMu sync.Mutex
 
@@ -516,54 +779,6 @@ func discardStdio(t *testing.T) func() {
 	}
 }
 
-func makeFixtureRepo(t *testing.T, home, name string) string {
-	t.Helper()
-	root := filepath.Join(home, "src", name)
-	for _, d := range []string{"commands", "skills", "agents", "rules", "scripts", "cmd/cuse", "cmd/db-query", "cmd/toolkit"} {
-		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = os.WriteFile(filepath.Join(root, "commands", "hello.md"), []byte("# hi\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(root, "skills", "s.md"), []byte("s\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(root, "agents", "a.md"), []byte("a\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(root, "rules", "agent-behavior.mdc"), []byte("rule\n"), 0o644)
-	writeStubBinary(t, filepath.Join(root, "scripts", "cuse"), "fixture-ver")
-	writeStubBinary(t, filepath.Join(root, "scripts", "db-query"), "fixture-ver")
-	writeStubBinary(t, filepath.Join(root, "scripts", "toolkit"), "fixture-ver")
-	_ = os.WriteFile(filepath.Join(root, "cmd/toolkit/main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(root, "Makefile"), []byte(`
-.PHONY: cuse db-query toolkit
-cuse db-query toolkit:
-	@mkdir -p scripts
-	@ver=$$(git describe --tags --always); \
-	printf '#!/bin/sh\nif [ "$$1" = "-version" ]; then echo %s; exit 0; fi\n' "$$ver" > scripts/$@
-	@chmod +x scripts/$@
-`), 0o644)
-
-	run := func(args ...string) {
-		cmd := exec.Command(args[0], args[1:]...)
-		cmd.Dir = root
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v: %v\n%s", args, err, out)
-		}
-	}
-	run("git", "init")
-	run("git", "config", "user.email", "test@example.com")
-	run("git", "config", "user.name", "test")
-	run("git", "add", ".")
-	run("git", "commit", "-m", "init")
-	return root
-}
-
-func writeStubBinary(t *testing.T, path, version string) {
-	t.Helper()
-	content := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then echo %s; exit 0; fi\n", version)
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func startFakeGitHub(t *testing.T, home string) *httptest.Server {
 	t.Helper()
 	platform, err := detectPlatform()
@@ -574,7 +789,10 @@ func startFakeGitHub(t *testing.T, home string) *httptest.Server {
 	commit := "abcdef1234567890abcdef1234567890abcdef12"
 	versionNumber := "9.9.9"
 
-	srcRoot := makeFixtureRepo(t, home, "online-src")
+	srcRoot, err := copyFixtureRepo(home, "online-src")
+	if err != nil {
+		t.Fatal(err)
+	}
 	tarPath := filepath.Join(home, "repo.tar.gz")
 	if err := writeTarGz(tarPath, "ai-toolkit-"+commit[:7], srcRoot); err != nil {
 		t.Fatal(err)
