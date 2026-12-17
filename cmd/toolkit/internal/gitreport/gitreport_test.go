@@ -227,12 +227,17 @@ func TestReview(t *testing.T) {
 type prResult struct {
 	Sections   []string
 	GitHubLine string
+	TargetLine string
+	ForkLine   string
 }
 
 func TestPR(t *testing.T) {
 	t.Parallel()
 	type input struct {
-		WithAPI bool
+		WithAPI            bool
+		Upstream           string
+		ForkParent         string
+		ForkParentArchived bool
 	}
 	prSections := []string{
 		"Context", "PR Readiness", "Branch push status", "Commits (main..HEAD)",
@@ -246,6 +251,11 @@ func TestPR(t *testing.T) {
 		}
 		if err := runGit(dir, "remote", "add", "origin", "https://github.com/o/r.git"); err != nil {
 			return prResult{}, err
+		}
+		if in.Upstream != "" {
+			if err := runGit(dir, "remote", "add", "upstream", "https://github.com/"+in.Upstream+".git"); err != nil {
+				return prResult{}, err
+			}
 		}
 		if err := runGit(dir, "checkout", "-b", "feature"); err != nil {
 			return prResult{}, err
@@ -263,7 +273,11 @@ func TestPR(t *testing.T) {
 		p := Printer{Out: &buf, Err: &buf}
 		var api *Client
 		if in.WithAPI {
-			srv := newReportAPIServer(t, reportAPIOpts{login: "octo"})
+			srv := newReportAPIServer(t, reportAPIOpts{
+				login:              "octo",
+				forkParent:         in.ForkParent,
+				forkParentArchived: in.ForkParentArchived,
+			})
 			defer srv.Close()
 			api = NewClientForTest(srv.URL, "tok")
 		}
@@ -271,36 +285,70 @@ func TestPR(t *testing.T) {
 			return prResult{}, err
 		}
 		got := buf.String()
-		var ghLine string
+		var ghLine, targetLine, forkLine string
 		for _, line := range strings.Split(got, "\n") {
 			line = strings.TrimSpace(line)
-			if strings.Contains(line, "GitHub") &&
+			if ghLine == "" && strings.Contains(line, "GitHub") &&
 				(strings.HasPrefix(line, "○") || strings.HasPrefix(line, "✓") || strings.HasPrefix(line, "✗")) {
 				ghLine = line
-				break
+			}
+			if targetLine == "" && strings.Contains(line, "PR target:") {
+				targetLine = line
+			}
+			if forkLine == "" && strings.HasPrefix(line, "⚠") && strings.Contains(line, "fork") {
+				forkLine = line
 			}
 		}
 		if ghLine == "" {
 			return prResult{}, fmt.Errorf("output missing GitHub status line")
 		}
-		out := prResult{GitHubLine: ghLine}
+		out := prResult{GitHubLine: ghLine, TargetLine: targetLine, ForkLine: forkLine}
 		if !in.WithAPI {
 			out.Sections = extractSections(got)
 		}
 		return out, nil
 	}
+	// Regression: a GitHub fork parent (often archived/stale, e.g. a fork
+	// promoted to canonical) must not override the local git remotes.
+	// Expected: upstream > origin/push remote wins; parent is advisory only.
 	cases := trial.Cases[input, prResult]{
 		"no-fetch offline skips github metadata": {
 			Input: input{WithAPI: false},
 			Expected: prResult{
 				Sections:   prSections,
 				GitHubLine: "○ GitHub metadata skipped (no token)",
+				TargetLine: "→ PR target: o/r (from local 'origin' remote)",
 			},
 		},
 		"no-fetch with api prints authenticated": {
 			Input: input{WithAPI: true},
 			Expected: prResult{
 				GitHubLine: "✓ GitHub API authenticated",
+				TargetLine: "→ PR target: o/r (from local 'origin' remote)",
+			},
+		},
+		"archived fork parent does not override origin": {
+			Input: input{WithAPI: true, ForkParent: "parent/repo", ForkParentArchived: true},
+			Expected: prResult{
+				GitHubLine: "✓ GitHub API authenticated",
+				TargetLine: "→ PR target: o/r (from local 'origin' remote)",
+				ForkLine:   "⚠ GitHub fork parent parent/repo is archived/read-only and was not used as PR target; local 'origin' remote (o/r) wins",
+			},
+		},
+		"active fork parent does not override origin": {
+			Input: input{WithAPI: true, ForkParent: "parent/repo"},
+			Expected: prResult{
+				GitHubLine: "✓ GitHub API authenticated",
+				TargetLine: "→ PR target: o/r (from local 'origin' remote)",
+				ForkLine:   "⚠ GitHub fork parent parent/repo differs from PR target o/r; local 'origin' remote wins",
+			},
+		},
+		"upstream remote wins over archived fork parent": {
+			Input: input{WithAPI: true, Upstream: "upstream/r", ForkParent: "parent/repo", ForkParentArchived: true},
+			Expected: prResult{
+				GitHubLine: "✓ GitHub API authenticated",
+				TargetLine: "→ PR target: upstream/r (from local 'upstream' remote)",
+				ForkLine:   "⚠ GitHub fork parent parent/repo is archived/read-only and was not used as PR target; local 'upstream' remote (upstream/r) wins",
 			},
 		},
 	}
@@ -324,6 +372,12 @@ func prResultComparer(actual, expected interface{}) (bool, string) {
 	}
 	if e.GitHubLine != "" && a.GitHubLine != e.GitHubLine {
 		return false, fmt.Sprintf("GitHubLine: got %q want %q", a.GitHubLine, e.GitHubLine)
+	}
+	if e.TargetLine != "" && a.TargetLine != e.TargetLine {
+		return false, fmt.Sprintf("TargetLine: got %q want %q", a.TargetLine, e.TargetLine)
+	}
+	if e.ForkLine != "" && a.ForkLine != e.ForkLine {
+		return false, fmt.Sprintf("ForkLine: got %q want %q", a.ForkLine, e.ForkLine)
 	}
 	return true, ""
 }
@@ -470,9 +524,11 @@ func TestGlobToRegex(t *testing.T) {
 }
 
 type reportAPIOpts struct {
-	login     string
-	prPerPage int
-	prPages   int
+	login              string
+	prPerPage          int
+	prPages            int
+	forkParent         string
+	forkParentArchived bool
 }
 
 func newReportAPIServer(t *testing.T, opts reportAPIOpts) *httptest.Server {
@@ -492,6 +548,17 @@ func newReportAPIServer(t *testing.T, opts reportAPIOpts) *httptest.Server {
 		case r.URL.Path == "/user":
 			_ = json.NewEncoder(w).Encode(map[string]string{"login": opts.login})
 		case r.URL.Path == "/repos/o/r":
+			if opts.forkParent != "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"default_branch": "main",
+					"fork":           true,
+					"parent": map[string]any{
+						"full_name": opts.forkParent,
+						"archived":  opts.forkParentArchived,
+					},
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"default_branch": "main"})
 		case r.URL.Path == "/repos/o/r/branches":
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "main", "protected": false}})

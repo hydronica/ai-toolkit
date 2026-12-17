@@ -111,7 +111,8 @@ func PR(p Printer, g Git, api *Client, opts PROpts) error {
 
 	mergeOK, mergeOut := mergeTreeOK(g, base, "HEAD")
 
-	targetRepo := detectPRTarget(g, api, st)
+	target := detectPRTarget(g, api, st)
+	targetRepo := target.slug
 	tmpl := detectPRTemplate(g.Root, targetRepo, api)
 
 	var userErr error
@@ -145,7 +146,14 @@ func PR(p Printer, g Git, api *Client, opts PROpts) error {
 		p.println("⚠ Potential merge conflicts (see Merge simulation section)")
 	}
 	if strings.Contains(targetRepo, "/") {
-		p.printf("→ Ready to create PR to %s\n", targetRepo)
+		if target.remote != "" {
+			p.printf("→ PR target: %s (from local '%s' remote)\n", targetRepo, target.remote)
+		} else {
+			p.printf("→ PR target: %s\n", targetRepo)
+		}
+		if advisory := forkAdvisory(target); advisory != "" {
+			p.println(advisory)
+		}
 	} else {
 		p.println("⚠ Could not determine PR target repository")
 	}
@@ -190,20 +198,22 @@ func PR(p Printer, g Git, api *Client, opts PROpts) error {
 	p.section("Pull request target")
 	if strings.Contains(targetRepo, "/") {
 		p.printf("Target repository: %s\n", targetRepo)
-		pushHeadRemote := st.remote
-		if pushHeadRemote == "" {
-			pushHeadRemote = st.hintRemote
+		if target.remote != "" {
+			p.printf("Source: local git remote '%s' (GitHub fork status is advisory only)\n", target.remote)
 		}
-		pushSlug := ""
-		if pushHeadRemote != "" {
-			pushSlug = remoteRepoSlug(g, pushHeadRemote)
-		}
-		if pushSlug != "" && targetRepo != pushSlug {
+		if target.pushSlug != "" && targetRepo != target.pushSlug {
 			p.println("Fork workflow detected:")
-			p.printf("  Push to: %s:%s\n", pushSlug, currentBranch)
+			p.printf("  Push to: %s:%s\n", target.pushSlug, currentBranch)
 			p.printf("  PR to: %s\n", targetRepo)
 		} else {
 			p.printf("Direct workflow: PR within %s\n", targetRepo)
+		}
+		if advisory := forkAdvisory(target); advisory != "" {
+			p.println(advisory)
+			if target.fork.Parent != "" && target.fork.Parent != targetRepo &&
+				!target.fork.ParentArchived && !target.fork.ParentDisabled {
+				p.printf("  To contribute to %s instead, point the 'upstream' remote at it or create the PR with --repo %s.\n", target.fork.Parent, target.fork.Parent)
+			}
 		}
 	} else {
 		p.println("Could not determine PR target (GitHub token may be missing, or no GitHub remote)")
@@ -576,42 +586,77 @@ func describeRemoteBranchStatus(g Git, remote, branch, headSHA, sha string) stri
 	}
 }
 
-func detectPRTarget(g Git, api *Client, st pushState) string {
-	headRemote := st.remote
-	if headRemote == "" {
-		headRemote = st.hintRemote
-	}
-	url := ""
-	if headRemote != "" {
-		url = g.OutputOK("remote", "get-url", headRemote)
-	}
-	if url == "" {
-		url = g.OutputOK("remote", "get-url", "origin")
-	}
-	if url == "" {
-		if r := firstRemote(g); r != "" {
-			url = g.OutputOK("remote", "get-url", r)
-		}
-	}
-	if url == "" {
-		return ""
-	}
-	repoSlug := ParseRepoSlug(url)
-	if !strings.Contains(repoSlug, "/") {
-		return repoSlug
-	}
-	if api != nil {
-		if parent, err := api.ForkParent(repoSlug); err == nil && parent != "" {
-			return parent
-		}
-	}
+// prTargetInfo is the resolved PR target. Local git remotes are
+// authoritative: slug comes from the 'upstream' remote when present,
+// otherwise from the push/origin remote. GitHub fork status (fork) is
+// advisory only and never overrides the local remotes — fork parents are
+// often archived, stale, or unrelated to where the user is working.
+type prTargetInfo struct {
+	slug     string
+	remote   string
+	pushSlug string
+	fork     ForkInfo
+}
+
+func detectPRTarget(g Git, api *Client, st pushState) prTargetInfo {
+	pushSlug, pushRemote := pushRemoteSlug(g, st)
+	slug, remote := pushSlug, pushRemote
 	if remoteExists(g, "upstream") {
-		upstreamSlug := remoteRepoSlug(g, "upstream")
-		if strings.Contains(upstreamSlug, "/") && upstreamSlug != repoSlug {
-			return upstreamSlug
+		if upstreamSlug := remoteRepoSlug(g, "upstream"); strings.Contains(upstreamSlug, "/") {
+			slug, remote = upstreamSlug, "upstream"
 		}
 	}
-	return repoSlug
+	target := prTargetInfo{slug: slug, remote: remote, pushSlug: pushSlug}
+	if api != nil && strings.Contains(pushSlug, "/") {
+		if fork, err := api.ForkInfo(pushSlug); err == nil {
+			target.fork = fork
+		}
+	}
+	return target
+}
+
+// pushRemoteSlug returns the slug of the first candidate remote with a
+// GitHub URL, in push, hint, origin, then any-remote order.
+func pushRemoteSlug(g Git, st pushState) (string, string) {
+	candidates := []string{st.remote, st.hintRemote, "origin", firstRemote(g)}
+	seen := map[string]bool{}
+	for _, remote := range candidates {
+		if remote == "" || seen[remote] {
+			continue
+		}
+		seen[remote] = true
+		if slug := remoteRepoSlug(g, remote); strings.Contains(slug, "/") {
+			return slug, remote
+		}
+	}
+	return "", ""
+}
+
+// forkAdvisory returns a warning when GitHub fork status disagrees with
+// the local-remote PR target, or when the target/parent is read-only.
+// Empty means GitHub status agrees (or is unavailable).
+func forkAdvisory(target prTargetInfo) string {
+	parent := target.fork.Parent
+	if parent != "" && parent != target.slug {
+		if target.fork.ParentArchived {
+			return fmt.Sprintf("⚠ GitHub fork parent %s is archived/read-only and was not used as PR target; local '%s' remote (%s) wins", parent, target.remote, target.slug)
+		}
+		if target.fork.ParentDisabled {
+			return fmt.Sprintf("⚠ GitHub fork parent %s is disabled/read-only and was not used as PR target; local '%s' remote (%s) wins", parent, target.remote, target.slug)
+		}
+		return fmt.Sprintf("⚠ GitHub fork parent %s differs from PR target %s; local '%s' remote wins", parent, target.slug, target.remote)
+	}
+	archived, disabled := target.fork.Archived, target.fork.Disabled
+	if parent == target.slug {
+		archived, disabled = target.fork.ParentArchived, target.fork.ParentDisabled
+	}
+	if archived {
+		return fmt.Sprintf("⚠ PR target %s is archived/read-only on GitHub", target.slug)
+	}
+	if disabled {
+		return fmt.Sprintf("⚠ PR target %s is disabled/read-only on GitHub", target.slug)
+	}
+	return ""
 }
 
 func mergeTreeOK(g Git, base, head string) (bool, string) {

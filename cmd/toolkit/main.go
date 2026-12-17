@@ -100,6 +100,10 @@ const prHelp = `toolkit pr — PR context summary
 
 Usage:
   toolkit pr [--base <ref>] [--no-fetch]
+
+The PR target comes from local git remotes ('upstream' if present, else the
+push/origin remote). GitHub fork status is advisory only: a fork parent that
+differs from the local target is flagged, never substituted silently.
 `
 
 const releaseHelp = `toolkit release — release / tag context

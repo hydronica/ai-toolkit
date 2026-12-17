@@ -131,28 +131,46 @@ func (c *Client) DefaultBranch(repo string) (string, error) {
 	return r.DefaultBranch, nil
 }
 
-// ForkParent returns parent.full_name for forks, or empty.
-func (c *Client) ForkParent(repo string) (string, error) {
+// ForkInfo is GitHub's fork membership for a repository. Parent is empty
+// for non-forks. Archived/Disabled describe the repository itself;
+// ParentArchived/ParentDisabled describe its fork parent.
+type ForkInfo struct {
+	Parent         string
+	ParentArchived bool
+	ParentDisabled bool
+	Archived       bool
+	Disabled       bool
+}
+
+// ForkInfo returns fork membership for repo, or a zero ForkInfo for non-forks.
+func (c *Client) ForkInfo(repo string) (ForkInfo, error) {
 	if c == nil || c.Token == "" {
-		return "", errNoToken
+		return ForkInfo{}, errNoToken
 	}
 	body, err := c.get("/repos/" + repo)
 	if err != nil {
-		return "", err
+		return ForkInfo{}, err
 	}
 	var r struct {
-		Fork   bool `json:"fork"`
-		Parent *struct {
+		Fork     bool `json:"fork"`
+		Archived bool `json:"archived"`
+		Disabled bool `json:"disabled"`
+		Parent   *struct {
 			FullName string `json:"full_name"`
+			Archived bool   `json:"archived"`
+			Disabled bool   `json:"disabled"`
 		} `json:"parent"`
 	}
 	if err := json.Unmarshal(body, &r); err != nil {
-		return "", err
+		return ForkInfo{}, err
 	}
+	info := ForkInfo{Archived: r.Archived, Disabled: r.Disabled}
 	if r.Fork && r.Parent != nil {
-		return r.Parent.FullName, nil
+		info.Parent = r.Parent.FullName
+		info.ParentArchived = r.Parent.Archived
+		info.ParentDisabled = r.Parent.Disabled
 	}
-	return "", nil
+	return info, nil
 }
 
 // ProtectedBranchNames lists protected branch names (paginated).

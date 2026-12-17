@@ -147,19 +147,44 @@ func TestListPullRequests(t *testing.T) {
 	trial.New(fn, cases).SubTest(t)
 }
 
-func TestForkParent(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"fork": true,
-			"parent": map[string]string{"full_name": "parent/repo"},
-		})
-	}))
-	defer srv.Close()
-	c := NewClientForTest(srv.URL, "tok")
-	parent, err := c.ForkParent("fork/repo")
-	if err != nil || parent != "parent/repo" {
-		t.Fatalf("ForkParent: %q %v", parent, err)
+func TestForkInfo(t *testing.T) {
+	fn := func(repo string) (ForkInfo, error) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/fork/repo":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"fork":   true,
+					"parent": map[string]any{"full_name": "parent/repo", "archived": false},
+				})
+			case "/repos/fork/archived-repo":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"fork":   true,
+					"parent": map[string]any{"full_name": "parent/repo", "archived": true},
+				})
+			case "/repos/plain/repo":
+				_ = json.NewEncoder(w).Encode(map[string]any{"fork": false})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		return NewClientForTest(srv.URL, "tok").ForkInfo(repo)
 	}
+	cases := trial.Cases[string, ForkInfo]{
+		"active fork parent": {
+			Input:    "fork/repo",
+			Expected: ForkInfo{Parent: "parent/repo"},
+		},
+		"archived fork parent": {
+			Input:    "fork/archived-repo",
+			Expected: ForkInfo{Parent: "parent/repo", ParentArchived: true},
+		},
+		"non-fork repo has no parent": {
+			Input:    "plain/repo",
+			Expected: ForkInfo{},
+		},
+	}
+	trial.New(fn, cases).SubTest(t)
 }
 
 func TestPullRequestTemplateFilename(t *testing.T) {
