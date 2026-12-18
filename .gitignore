@@ -2,6 +2,8 @@
 .conf.toml
 scripts/cuse
 scripts/db-query
+scripts/toolkit
 coverage.out
 coverage.html
 cmd/db-query/bin/
+cmd/**/dist/

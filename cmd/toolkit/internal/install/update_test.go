@@ -1,0 +1,301 @@
+package install
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/catalog"
+	"github.com/hydronica/trial"
+)
+
+func TestCheckLocalRepo(t *testing.T) {
+	type input struct {
+		Dirty      bool
+		OffBranch  bool
+		MissingDir bool
+	}
+	fn := func(in input) (RepoKind, error) {
+		if in.MissingDir {
+			return CheckLocalRepo("/nonexistent/path").Kind, nil
+		}
+		home, restore, err := prepHome()
+		if err != nil {
+			return 0, err
+		}
+		defer restore()
+		root, err := copyFixtureRepo(home, "ai-toolkit")
+		if err != nil {
+			return 0, err
+		}
+		if in.OffBranch {
+			if err := runGitUpdate(root, "checkout", "-b", "feature"); err != nil {
+				return 0, err
+			}
+		}
+		if in.Dirty {
+			if err := os.WriteFile(filepath.Join(root, "dirty.txt"), []byte("x"), 0o644); err != nil {
+				return 0, err
+			}
+		}
+		return CheckLocalRepo(root).Kind, nil
+	}
+	cases := trial.Cases[input, RepoKind]{
+		"clean on main": {
+			Input:    input{},
+			Expected: RepoOK,
+		},
+		"dirty working tree": {
+			Input:    input{Dirty: true},
+			Expected: RepoDirty,
+		},
+		"off default branch": {
+			Input:    input{OffBranch: true},
+			Expected: RepoWrongBranch,
+		},
+		"missing directory": {
+			Input:    input{MissingDir: true},
+			Expected: RepoMissing,
+		},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
+}
+
+func runGitUpdate(root string, args ...string) error {
+	cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git %v: %w\n%s", args, err, out)
+	}
+	return nil
+}
+
+func TestWithinCooldown(t *testing.T) {
+	recent := time.Now().UTC().Add(-1 * time.Hour).Format(time.RFC3339)
+	fn := func(last string) (bool, error) {
+		return withinCooldown(last), nil
+	}
+	cases := trial.Cases[string, bool]{
+		"empty not in cooldown":     {Input: "", Expected: false},
+		"old stamp not in cooldown": {Input: "2000-01-01T00:00:00Z", Expected: false},
+		"recent stamp in cooldown":  {Input: recent, Expected: true},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
+}
+
+func TestMaybeStartAutoUpdate(t *testing.T) {
+	type input struct {
+		AutoUpdate bool
+		Cooldown   bool
+		Start      bool
+	}
+	type result struct {
+		Started bool
+	}
+	fn := func(in input) (result, error) {
+		home, restore, err := prepHome()
+		if err != nil {
+			return result{}, err
+		}
+		defer restore()
+		toolkitDir := filepath.Join(home, ".cursor", "ai-toolkit")
+		if err := os.MkdirAll(toolkitDir, 0o755); err != nil {
+			return result{}, err
+		}
+		state := catalog.State{
+			Commit:     "abc",
+			Source:     "online",
+			AutoUpdate: in.AutoUpdate,
+		}
+		if in.Cooldown {
+			state.LastUpdateCheck = time.Now().UTC().Format(time.RFC3339)
+		}
+		if err := catalog.SaveState(toolkitDir, state); err != nil {
+			return result{}, err
+		}
+		started := false
+		wait, err := MaybeStartAutoUpdate(AutoUpdateTriggerOpts{
+			ToolkitDir: toolkitDir,
+			State:      state,
+			Update: func(UpdateOpts) (UpdateResult, error) {
+				started = true
+				return UpdateResult{}, nil
+			},
+		})
+		if err != nil {
+			return result{}, err
+		}
+		wait()
+		return result{Started: started}, nil
+	}
+	cases := trial.Cases[input, result]{
+		"auto_update false skips": {
+			Input:    input{AutoUpdate: false},
+			Expected: result{Started: false},
+		},
+		"auto_update enabled runs update": {
+			Input:    input{AutoUpdate: true, Start: true},
+			Expected: result{Started: true},
+		},
+		"in cooldown skips": {
+			Input:    input{AutoUpdate: true, Cooldown: true},
+			Expected: result{Started: false},
+		},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
+}
+
+func TestConfirmProceed(t *testing.T) {
+	fn := func(line string) (bool, error) {
+		return confirmProceed(strings.NewReader(line+"\n"), io.Discard), nil
+	}
+	cases := trial.Cases[string, bool]{
+		"y accepts":    {Input: "y", Expected: true},
+		"Y accepts":    {Input: "Y", Expected: true},
+		"empty denies": {Input: "", Expected: false},
+		"n denies":     {Input: "n", Expected: false},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
+}
+
+func TestUpdate(t *testing.T) {
+	type input struct {
+		DryRun         bool
+		Apply          bool
+		PromptNo       bool
+		Dirty          bool
+		Stale          bool
+		UpToDate       bool
+		Local          bool
+		OffBranch      bool
+		LegacyRegistry bool
+	}
+	type expected struct {
+		Message string
+		Plan    bool
+	}
+
+	fn := func(in input) (expected, error) {
+		home, restore, err := prepHome()
+		if err != nil {
+			return expected{}, err
+		}
+		defer restore()
+		toolkitDir := filepath.Join(home, ".cursor", "ai-toolkit")
+		src, err := copyFixtureRepo(home, "ai-toolkit")
+		if err != nil {
+			return expected{}, err
+		}
+		restoreCwd := chdir(t, src)
+		defer restoreCwd()
+		silence := discardStdio(t)
+		defer silence()
+
+		if in.OffBranch {
+			if err := runGitUpdate(src, "checkout", "-b", "feature"); err != nil {
+				return expected{}, err
+			}
+		}
+
+		snap, err := fabricateInstalledLayout(home, src, "link", Snapshot{})
+		if err != nil {
+			return expected{}, err
+		}
+		st := catalog.State{
+			Version:    snap.Version,
+			Commit:     snap.Commit,
+			Source:     snap.Source,
+			Mode:       snap.Mode,
+			InstalledAt: snap.InstalledAt,
+			Binaries:   snap.Binaries,
+			SourceRoot: snap.SourceRoot,
+		}
+		if in.Stale {
+			st.Commit = "0000000000000000000000000000000000000000"
+		}
+		if in.UpToDate {
+			// commit already matches fabricate snapshot
+		}
+		if in.LegacyRegistry {
+			_ = os.Remove(filepath.Join(toolkitDir, catalog.CatalogFileName))
+			_ = os.WriteFile(filepath.Join(toolkitDir, "projects.registry"), []byte("/tmp/p|auto|copy\n"), 0o644)
+		} else if err := catalog.SaveState(toolkitDir, st); err != nil {
+			return expected{}, err
+		}
+		if in.Dirty {
+			_ = os.WriteFile(filepath.Join(src, "dirty.txt"), []byte("x"), 0o644)
+			st.Source = "local"
+			st.SourceRoot = src
+			if in.Stale {
+				st.Commit = "0000000000000000000000000000000000000000"
+			}
+			if err := catalog.SaveState(toolkitDir, st); err != nil {
+				return expected{}, err
+			}
+		}
+
+		var stdin io.Reader
+		if in.PromptNo {
+			stdin = strings.NewReader("n\n")
+		}
+		var buf bytes.Buffer
+		res, err := Update(UpdateOpts{
+			ToolkitDir: toolkitDir,
+			GitHub:     offlineGitHub(),
+			Out:        &buf,
+			Err:        io.Discard,
+			In:         stdin,
+			Apply:      in.Apply,
+			DryRun:     in.DryRun,
+			Local:      in.Local,
+		})
+		if err != nil {
+			return expected{}, err
+		}
+		if in.LegacyRegistry && fileExists(filepath.Join(toolkitDir, catalog.CatalogFileName)) {
+			return expected{}, fmt.Errorf("catalog.json created during dry-run")
+		}
+		return expected{
+			Message: res.Message,
+			Plan:    strings.Contains(buf.String(), "ai-toolkit update plan"),
+		}, nil
+	}
+
+	cases := trial.Cases[input, expected]{
+		"dry-run prints plan": {
+			Input:    input{DryRun: true},
+			Expected: expected{Message: "dry-run", Plan: true},
+		},
+		"dirty local blocks apply": {
+			Input:    input{Dirty: true, Apply: true, Stale: true},
+			Expected: expected{Message: "skipped", Plan: false},
+		},
+		"prompt declined": {
+			Input:    input{Stale: true, PromptNo: true},
+			Expected: expected{Message: "cancelled", Plan: true},
+		},
+		"up to date": {
+			Input:    input{Apply: true, UpToDate: true},
+			Expected: expected{Message: "up to date", Plan: false},
+		},
+		"off branch blocks default apply": {
+			Input:    input{Apply: true, Stale: true, OffBranch: true},
+			Expected: expected{Message: "skipped", Plan: false},
+		},
+		"local on feature branch dry-run shows branch": {
+			Input:    input{DryRun: true, Stale: true, OffBranch: true, Local: true},
+			Expected: expected{Message: "dry-run", Plan: true},
+		},
+		"dry-run skips legacy catalog migration": {
+			Input:    input{DryRun: true, LegacyRegistry: true, Stale: true},
+			Expected: expected{Message: "dry-run", Plan: true},
+		},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
+}

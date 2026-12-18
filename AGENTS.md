@@ -11,7 +11,7 @@ Always read [`rules/agent-behavior.mdc`](rules/agent-behavior.mdc) first: rules 
 | Any `**/*.go` (production) | [`go-standards.mdc`](rules/go-standards.mdc) |
 | Any `**/*_test.go`, or a bug fix / regression | [`go-standards.mdc`](rules/go-standards.mdc) **and** [`go-testing.mdc`](rules/go-testing.mdc) |
 | `cmd/`, `internal/`, new binaries/modules, file splits | add [`go-project-structure.md`](rules/go-project-structure.md) |
-| Files under `rules/` | [`CONTRIBUTING.md`](CONTRIBUTING.md) + [`rules/manifest.json`](rules/manifest.json) |
+| Files under `rules/` | [`CONTRIBUTING.md`](CONTRIBUTING.md) + [`cmd/toolkit/internal/catalog/catalog.go`](cmd/toolkit/internal/catalog/catalog.go) (`DefaultManifest`) |
 | Commands, skills, scripts, docs | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 
 ## Go gotcha: globs don't cover bug fixes
@@ -20,7 +20,7 @@ Always read [`rules/agent-behavior.mdc`](rules/agent-behavior.mdc) first: rules 
 
 Prefer extending an existing `Test…`/`trial` table with a golden `Expected` row over new helpers, nested `t.Run` loops, or parallel harnesses. Use the `@red-green-bug-fix` skill for regressions.
 
-Go code lives under `cmd/` (`cuse`, `db-query`, `toolkit`). Stack membership is defined in [`rules/manifest.json`](rules/manifest.json); keep [`rules/manifest.sh`](rules/manifest.sh) in sync until the toolkit CLI cutover finishes.
+Go code lives under `cmd/` (`cuse`, `db-query`, `toolkit`). Stack membership is defined in `DefaultManifest()` in [`cmd/toolkit/internal/catalog/catalog.go`](cmd/toolkit/internal/catalog/catalog.go).
 
 ## Precedence
 

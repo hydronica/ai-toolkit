@@ -4,7 +4,7 @@ This document is for **human contributors** and for **AI assistants** asked to a
 
 Canonical product behavior for Cursor rules is described in the [Cursor Rules documentation](https://cursor.com/docs/rules). When writing rules, follow [Best practices](https://cursor.com/docs/rules#best-practices): short, actionable, scoped, composable, and reference real files instead of pasting large guides.
 
-**Consumers:** To wire `rules/` into a project, run [`scripts/install-rules.sh`](scripts/install-rules.sh) or use the **`install_rules`** command (see [README.md](README.md)); do not copy rule files by hand unless you have a one-off exception.
+**Consumers:** To wire `rules/` into a project, run `toolkit rules install` or use the **`install_rules`** command (see [README.md](README.md)); do not copy rule files by hand unless you have a one-off exception.
 
 For Cursor install paths, rule behavior, and known limitations, see [`docs/cursor.md`](docs/cursor.md). Use the [`docs/`](docs/) folder for additional platform-specific notes when authoring or troubleshooting assets.
 
@@ -44,16 +44,14 @@ Behavior is controlled by `alwaysApply`, `description`, and `globs` as described
 - Write **`description`** like a precise product requirement: what situation triggers this rule.
 - Keep the rule body **under a few hundred lines**; split into multiple rules if it grows.
 
-### Adding a language stack (`rules/manifest.sh`)
+### Adding a language stack
 
 When you add rules for a new language or toolchain:
 
 1. Add `.mdc` (and optional companion `.md`) files under `rules/`.
-2. Edit [`rules/manifest.sh`](rules/manifest.sh):
-   - Append the stack name to `STACK_NAMES`.
-   - Define `STACK_<name>_DETECT=(…)` — project markers (e.g. `go.mod`).
-   - Define `STACK_<name>_RULES=(…)` — rule filenames to install with that stack.
-3. Org-wide rules belong in `ORG_RULES` only.
+2. Update `DefaultManifest()` in [`cmd/toolkit/internal/catalog/catalog.go`](cmd/toolkit/internal/catalog/catalog.go) (source of truth):
+   - Add a key under `Stacks` with `Detect` (project markers, e.g. `go.mod`) and `Rules` (filenames).
+   - Org-wide rules belong in `OrgRules` only.
 
 ### Example: file-scoped rule
 
