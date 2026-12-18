@@ -93,7 +93,7 @@ func PR(p Printer, g Git, api *Client, opts PROpts) error {
 		currentBranch = "HEAD"
 	}
 
-	st := resolveBranchPush(g, currentBranch, headSHA)
+	st := resolveBranchPush(g, currentBranch, headSHA, opts.NoFetch)
 	if st.remote != "" && st.remote != defaultRemote && st.remote != integrationRemote &&
 		st.remote != parts.Remote && !opts.NoFetch {
 		tryFetch(p, g, st.remote, true, false)
@@ -381,7 +381,13 @@ func configuredPushRemote(g Git, branch string) string {
 	return ""
 }
 
-func remoteBranchSHA(g Git, remote, branch string) string {
+func remoteBranchSHA(g Git, remote, branch string, network bool) string {
+	if !network {
+		ref := "refs/remotes/" + remote + "/" + branch
+		if sha := g.OutputOK("rev-parse", ref+"^{commit}"); sha != "" {
+			return sha
+		}
+	}
 	out := g.OutputOK("ls-remote", "--heads", remote, "refs/heads/"+branch)
 	ref := "refs/heads/" + branch
 	for _, line := range strings.Split(out, "\n") {
@@ -412,7 +418,7 @@ func compareHeadToRemoteSHA(g Git, remoteSHA, headSHA string) string {
 	return "differ"
 }
 
-func resolveBranchPush(g Git, branch, headSHA string) pushState {
+func resolveBranchPush(g Git, branch, headSHA string, noFetch bool) pushState {
 	var st pushState
 	st.status = "missing"
 	if branch == "" || branch == "HEAD" {
@@ -432,7 +438,7 @@ func resolveBranchPush(g Git, branch, headSHA string) pushState {
 		if remote == "" {
 			continue
 		}
-		if sha := remoteBranchSHA(g, remote, branch); sha != "" {
+		if sha := remoteBranchSHA(g, remote, branch, !noFetch); sha != "" {
 			st.matches = append(st.matches, pushMatch{remote: remote, sha: sha})
 		}
 	}

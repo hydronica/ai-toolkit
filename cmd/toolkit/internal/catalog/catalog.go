@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 )
+
+var stateFileMu sync.Mutex
 
 const (
 	ToolkitDirName  = "ai-toolkit"
@@ -82,6 +85,12 @@ func DefaultToolkitDir() string {
 
 // LoadState reads catalog.json under dir. Missing file yields a zero State.
 func LoadState(dir string) (State, error) {
+	stateFileMu.Lock()
+	defer stateFileMu.Unlock()
+	return loadStateUnlocked(dir)
+}
+
+func loadStateUnlocked(dir string) (State, error) {
 	var state State
 	data, err := os.ReadFile(filepath.Join(dir, CatalogFileName))
 	switch {
@@ -106,6 +115,12 @@ func LoadState(dir string) (State, error) {
 
 // SaveState writes catalog.json (two-space indent).
 func SaveState(dir string, state State) error {
+	stateFileMu.Lock()
+	defer stateFileMu.Unlock()
+	return saveStateUnlocked(dir, state)
+}
+
+func saveStateUnlocked(dir string, state State) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("mkdir toolkit dir: %w", err)
 	}

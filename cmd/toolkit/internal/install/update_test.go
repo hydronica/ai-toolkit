@@ -166,14 +166,15 @@ func TestConfirmProceed(t *testing.T) {
 
 func TestUpdate(t *testing.T) {
 	type input struct {
-		DryRun    bool
-		Apply     bool
-		PromptNo  bool
-		Dirty     bool
-		Stale     bool
-		UpToDate  bool
-		Local     bool
-		OffBranch bool
+		DryRun         bool
+		Apply          bool
+		PromptNo       bool
+		Dirty          bool
+		Stale          bool
+		UpToDate       bool
+		Local          bool
+		OffBranch      bool
+		LegacyRegistry bool
 	}
 	type expected struct {
 		Message string
@@ -221,7 +222,10 @@ func TestUpdate(t *testing.T) {
 		if in.UpToDate {
 			// commit already matches fabricate snapshot
 		}
-		if err := catalog.SaveState(toolkitDir, st); err != nil {
+		if in.LegacyRegistry {
+			_ = os.Remove(filepath.Join(toolkitDir, catalog.CatalogFileName))
+			_ = os.WriteFile(filepath.Join(toolkitDir, "projects.registry"), []byte("/tmp/p|auto|copy\n"), 0o644)
+		} else if err := catalog.SaveState(toolkitDir, st); err != nil {
 			return expected{}, err
 		}
 		if in.Dirty {
@@ -254,6 +258,9 @@ func TestUpdate(t *testing.T) {
 		if err != nil {
 			return expected{}, err
 		}
+		if in.LegacyRegistry && fileExists(filepath.Join(toolkitDir, catalog.CatalogFileName)) {
+			return expected{}, fmt.Errorf("catalog.json created during dry-run")
+		}
 		return expected{
 			Message: res.Message,
 			Plan:    strings.Contains(buf.String(), "ai-toolkit update plan"),
@@ -283,6 +290,10 @@ func TestUpdate(t *testing.T) {
 		},
 		"local on feature branch dry-run shows branch": {
 			Input:    input{DryRun: true, Stale: true, OffBranch: true, Local: true},
+			Expected: expected{Message: "dry-run", Plan: true},
+		},
+		"dry-run skips legacy catalog migration": {
+			Input:    input{DryRun: true, LegacyRegistry: true, Stale: true},
 			Expected: expected{Message: "dry-run", Plan: true},
 		},
 	}

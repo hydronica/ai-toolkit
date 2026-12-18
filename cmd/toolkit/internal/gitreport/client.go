@@ -184,6 +184,7 @@ type PullRequest struct {
 	Number      int
 	State       string // OPEN, CLOSED, MERGED
 	HeadRef     string
+	HeadSHA     string
 	MergedAt    string
 	ClosedAt    string
 	UpdatedAt   string
@@ -219,6 +220,7 @@ func (c *Client) ListPullRequests(repo string, limit int) ([]PullRequest, bool, 
 			UpdatedAt string `json:"updated_at"`
 			Head      struct {
 				Ref string `json:"ref"`
+				SHA string `json:"sha"`
 			} `json:"head"`
 			User struct {
 				Login string `json:"login"`
@@ -236,7 +238,7 @@ func (c *Client) ListPullRequests(repo string, limit int) ([]PullRequest, bool, 
 				st = "MERGED"
 			}
 			pr := PullRequest{
-				Number: p.Number, State: st, HeadRef: p.Head.Ref,
+				Number: p.Number, State: st, HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA,
 				UpdatedAt: p.UpdatedAt, AuthorLogin: p.User.Login,
 			}
 			if p.MergedAt != nil {
@@ -318,7 +320,15 @@ func (c *Client) FileContents(repo, path string) (string, error) {
 	if c == nil || c.Token == "" {
 		return "", errNoToken
 	}
-	body, err := c.get("/repos/" + repo + "/contents/" + path)
+	encPath := url.PathEscape(path)
+	if strings.Contains(path, "/") {
+		parts := strings.Split(path, "/")
+		for i, p := range parts {
+			parts[i] = url.PathEscape(p)
+		}
+		encPath = strings.Join(parts, "/")
+	}
+	body, err := c.get("/repos/" + repo + "/contents/" + encPath)
 	if err != nil {
 		return "", err
 	}

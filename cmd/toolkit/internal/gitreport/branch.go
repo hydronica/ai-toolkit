@@ -43,6 +43,7 @@ type prIndexEntry struct {
 	Number    string
 	State     string
 	Merged    bool
+	HeadSHA   string
 	ClosedAt  string
 	UpdatedAt string
 	Author    string
@@ -222,17 +223,7 @@ type linkPair struct {
 	Status string
 }
 
-func (c *branchContext) resolveBase() error {
-	g := c.g
-	if c.opts.Base != "" {
-		c.baseDisplay = c.opts.Base
-		if !g.RunOK("rev-parse", "--verify", c.opts.Base+"^{commit}") {
-			return fmt.Errorf("Could not resolve --base '%s'", c.opts.Base)
-		}
-		c.baseSHA = g.OutputOK("rev-parse", c.opts.Base+"^{commit}")
-		c.defaultBranch = g.OutputOK("rev-parse", "--abbrev-ref", "HEAD")
-		return nil
-	}
+func (c *branchContext) resolveDefaultBranch(g Git) error {
 	if c.api != nil && c.repoSlug != "" {
 		if name, err := c.api.DefaultBranch(c.repoSlug); err == nil && name != "" {
 			c.defaultBranch = name
@@ -251,18 +242,39 @@ func (c *branchContext) resolveBase() error {
 			}
 		}
 	}
+	if c.defaultBranch == "" && c.opts.Base != "" {
+		if parts := parseBaseRemoteBranch(g, c.opts.Base); parts.Branch != "" {
+			c.defaultBranch = parts.Branch
+		}
+	}
 	if c.defaultBranch == "" {
 		return fmt.Errorf("Could not resolve default branch. Pass --base.")
+	}
+	return nil
+}
+
+func (c *branchContext) resolveBase() error {
+	g := c.g
+	c.currentBranch = g.OutputOK("rev-parse", "--abbrev-ref", "HEAD")
+	if c.currentBranch == "HEAD" {
+		c.currentBranch = ""
+	}
+	if err := c.resolveDefaultBranch(g); err != nil {
+		return err
+	}
+	if c.opts.Base != "" {
+		c.baseDisplay = c.opts.Base
+		if !g.RunOK("rev-parse", "--verify", c.opts.Base+"^{commit}") {
+			return fmt.Errorf("Could not resolve --base '%s'", c.opts.Base)
+		}
+		c.baseSHA = g.OutputOK("rev-parse", c.opts.Base+"^{commit}")
+		return nil
 	}
 	c.baseDisplay = c.integration + "/" + c.defaultBranch
 	if !g.RunOK("rev-parse", "--verify", c.baseDisplay+"^{commit}") {
 		return fmt.Errorf("Could not resolve base '%s'. Pass --base or fetch remotes.", c.baseDisplay)
 	}
 	c.baseSHA = g.OutputOK("rev-parse", c.baseDisplay+"^{commit}")
-	c.currentBranch = g.OutputOK("rev-parse", "--abbrev-ref", "HEAD")
-	if c.currentBranch == "HEAD" {
-		c.currentBranch = ""
-	}
 	return nil
 }
 
@@ -304,6 +316,7 @@ func (c *branchContext) loadGHMetadata() {
 			Number:    strconv.Itoa(pr.Number),
 			State:     pr.State,
 			Merged:    merged,
+			HeadSHA:   pr.HeadSHA,
 			UpdatedAt: pr.UpdatedAt,
 			Author:    pr.AuthorLogin,
 			ClosedAt:  pr.ClosedAt,
@@ -411,7 +424,7 @@ func (c *branchContext) classify(scope, branch, sha, cdate, author, upstream, tr
 	} else if pr.Number != "" {
 		row.PRMerged = "false"
 	}
-	if mp := c.mergedPRByHead[branch]; mp != "" {
+	if mp := c.mergedPRByHead[branch]; mp != "" && (pr.HeadSHA == "" || pr.HeadSHA == sha) {
 		row.MergedPR = mp
 	}
 
@@ -425,10 +438,11 @@ func (c *branchContext) classify(scope, branch, sha, cdate, author, upstream, tr
 
 	protectionUnknown := !c.protLookupOK && mergedIntoBase
 	mergedPR := row.MergedPR
-	if mergedPR == "" && row.PRMerged == "true" {
+	prMergedAtTip := row.PRMerged == "true" && (pr.HeadSHA == "" || pr.HeadSHA == sha)
+	if mergedPR == "" && prMergedAtTip {
 		mergedPR = row.PRNumber
 	}
-	if mergedPR != "" || row.PRMerged == "true" {
+	if (mergedPR != "" || prMergedAtTip) && prMergedAtTip {
 		if protectionUnknown {
 			row.Bucket = "review"
 			row.Score, row.Reasons = scoreBranch(row.DaysAgo, row.Ahead, row.PRState, row.PRMerged == "true", pr.ClosedAt, c.hasPRData, c.ghUser == pr.Author, mergedIntoBase)

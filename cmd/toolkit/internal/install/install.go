@@ -75,6 +75,24 @@ func (p Plan) NeedsWork() bool {
 	return p.AssetsAction != "skip" || p.BinariesAction != "skip"
 }
 
+// RunOpts configures stdout/stderr and toolkit dir for Run.
+type RunOpts struct {
+	Out        io.Writer
+	Err        io.Writer
+	ToolkitDir string
+}
+
+func runWriters(opts RunOpts) (io.Writer, io.Writer) {
+	out, errW := opts.Out, opts.Err
+	if out == nil {
+		out = os.Stdout
+	}
+	if errW == nil {
+		errW = os.Stderr
+	}
+	return out, errW
+}
+
 func homeDir() string {
 	if h, err := os.UserHomeDir(); err == nil && h != "" {
 		return h
@@ -199,8 +217,8 @@ func localBinarySourceVersion(root string) (string, error) {
 	return base + "-dirty@" + hex.EncodeToString(sum[:])[:12], nil
 }
 
-func binaryInstalledVersion(binTarget, name string) string {
-	path := filepath.Join(binTarget, name)
+func binaryInstalledVersion(binTargetDir, name string) string {
+	path := managedBinaryPath(binTargetDir, name)
 	if st, err := os.Stat(path); err != nil || st.IsDir() || st.Mode()&0o111 == 0 {
 		// still try -version for non-exec in tests / odd modes
 		if err != nil {
@@ -507,8 +525,14 @@ func FormatPlan(p Plan) string {
 	return b.String()
 }
 
-// Run executes the plan: assets, binaries, catalog snapshot. Rule sync is skipped (Phase 2).
-func Run(p Plan) (Snapshot, error) {
+// Run executes the plan: assets, binaries, catalog snapshot, then optional rule sync.
+func Run(p Plan, opts RunOpts) (Snapshot, error) {
+	out, _ := runWriters(opts)
+	toolkitDir := opts.ToolkitDir
+	if toolkitDir == "" {
+		toolkitDir = catalog.DefaultToolkitDir()
+	}
+
 	sourceRoot := p.SourceRoot
 	var tempRoot string
 	defer func() {
@@ -532,7 +556,7 @@ func Run(p Plan) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("asset install requires source root")
 	}
 
-	if err := installAssets(sourceRoot, p.Mode, p.AssetsAction); err != nil {
+	if err := installAssets(sourceRoot, p.Mode, p.AssetsAction, out); err != nil {
 		return Snapshot{}, err
 	}
 
@@ -563,40 +587,44 @@ func Run(p Plan) (Snapshot, error) {
 		}
 	}
 
-	if p.AssetsAction == "skip" && p.BinariesAction == "skip" {
-		fmt.Fprintf(os.Stdout, "ai-toolkit is up to date (%s).\n", p.SourceVersion)
-	} else if p.UsedFallback {
-		fmt.Fprintf(os.Stdout, "Installed to %s/{commands,skills,agents}/%s using copy from online (fallback from link mode).\n",
-			cursorDir(), repoName)
-	} else {
-		fmt.Fprintf(os.Stdout, "Installed to %s/{commands,skills,agents}/%s using %s from %s.\n",
-			cursorDir(), repoName, p.Mode, p.SourceKind)
-	}
-	if p.AssetsAction != "skip" {
-		fmt.Fprintf(os.Stdout, "Installed bin directory at %s (from %s/).\n", binTarget(), binSourceDir)
-		fmt.Fprintf(os.Stdout, "Installed rules source at %s (from %s/).\n", rulesTarget(), rulesDir)
+	if err := mergeInstallIntoCatalog(toolkitDir, res); err != nil {
+		return Snapshot{}, err
 	}
 
 	if p.SyncRules {
-		if err := rules.SyncAll(p.Remote, catalog.DefaultToolkitDir(), false); err != nil {
-			return Snapshot{}, fmt.Errorf("rule sync: %w", err)
+		if err := rules.SyncAll(p.Remote, toolkitDir, false); err != nil {
+			return res, fmt.Errorf("rule sync: %w", err)
 		}
 	}
-	fmt.Fprintf(os.Stdout, "\nTo run the bundled scripts from anywhere, add this to your shell config (e.g. ~/.zshrc or ~/.bashrc):\n")
-	fmt.Fprintf(os.Stdout, "  export PATH=\"${HOME}/.cursor/%s:${PATH}\"\n\n", repoName)
+
+	if p.AssetsAction == "skip" && p.BinariesAction == "skip" {
+		fmt.Fprintf(out, "ai-toolkit is up to date (%s).\n", p.SourceVersion)
+	} else if p.UsedFallback {
+		fmt.Fprintf(out, "Installed to %s/{commands,skills,agents}/%s using copy from online (fallback from link mode).\n",
+			cursorDir(), repoName)
+	} else {
+		fmt.Fprintf(out, "Installed to %s/{commands,skills,agents}/%s using %s from %s.\n",
+			cursorDir(), repoName, p.Mode, p.SourceKind)
+	}
+	if p.AssetsAction != "skip" {
+		fmt.Fprintf(out, "Installed bin directory at %s (from %s/).\n", binTarget(), binSourceDir)
+		fmt.Fprintf(out, "Installed rules source at %s (from %s/).\n", rulesTarget(), rulesDir)
+	}
+	fmt.Fprintf(out, "\nTo run the bundled scripts from anywhere, add this to your shell config (e.g. ~/.zshrc or ~/.bashrc):\n")
+	fmt.Fprintf(out, "  export PATH=\"${HOME}/.cursor/%s:${PATH}\"\n\n", repoName)
 	// Attribution is best-effort after install (matches bash); ignore read errors.
 	_ = Attribution()
 	checkGH()
 	return res, nil
 }
 
-func installAssets(sourceRoot, mode, action string) error {
+func installAssets(sourceRoot, mode, action string, out io.Writer) error {
 	switch action {
 	case "skip":
-		fmt.Fprintln(os.Stdout, "Assets unchanged; skipping reinstall.")
+		fmt.Fprintln(out, "Assets unchanged; skipping reinstall.")
 		return nil
 	case "repair":
-		fmt.Fprintf(os.Stdout, "Repairing missing or broken %s-mode assets...\n", mode)
+		fmt.Fprintf(out, "Repairing missing or broken %s-mode assets...\n", mode)
 		return repairAssets(sourceRoot, mode)
 	}
 	for _, resource := range resourceTypes {
@@ -615,22 +643,55 @@ func installResource(resource, sourceRoot, mode string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", filepath.Dir(target), err)
 	}
-	_ = os.RemoveAll(target)
 	src := filepath.Join(sourceRoot, resource)
-	if mode == "link" {
-		return safeSymlink(src, target)
-	}
-	return copyPath(src, target)
+	return swapInstallTarget(target, func(dest string) error {
+		if mode == "link" {
+			return safeSymlink(src, dest)
+		}
+		return copyPath(src, dest)
+	})
 }
 
 func installRulesSource(sourceRoot, mode string) error {
 	target := rulesTarget()
-	_ = os.RemoveAll(target)
 	src := filepath.Join(sourceRoot, rulesDir)
-	if mode == "link" {
-		return safeSymlink(src, target)
+	return swapInstallTarget(target, func(dest string) error {
+		if mode == "link" {
+			return safeSymlink(src, dest)
+		}
+		return copyPath(src, dest)
+	})
+}
+
+func swapInstallTarget(target string, install func(dest string) error) error {
+	parent := filepath.Dir(target)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
 	}
-	return copyPath(src, target)
+	stagedFile, err := os.CreateTemp(parent, "."+filepath.Base(target)+".staging-*")
+	if err != nil {
+		return err
+	}
+	stagedPath := stagedFile.Name()
+	_ = stagedFile.Close()
+	_ = os.Remove(stagedPath)
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.RemoveAll(stagedPath)
+		}
+	}()
+	if err := install(stagedPath); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(target); err != nil {
+		return err
+	}
+	if err := os.Rename(stagedPath, target); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func installBin(sourceRoot, mode string) error {
@@ -687,7 +748,7 @@ func installBin(sourceRoot, mode string) error {
 	preserve := map[string]bool{
 		"projects.registry": true, ".env": true, "rules-source": true,
 		"cuse": true, "db-query": true, "install-manifest.json": true,
-		"catalog.json": true, "toolkit": true,
+		"catalog.json": true, "toolkit": true, ".update.lock": true,
 	}
 	nameSet := map[string]bool{}
 	for _, n := range sourceNames {
@@ -782,7 +843,7 @@ func ensureBinaries(p Plan, sourceRoot string) error {
 	}
 	for _, name := range managedBinaries {
 		installed := binaryInstalledVersion(binTarget(), name)
-		if !isExecutable(filepath.Join(binTarget(), name)) || !versionsMatch(installed, rel.Tag) {
+		if !isExecutable(managedBinaryPath(binTarget(), name)) || !versionsMatch(installed, rel.Tag) {
 			if err := downloadReleaseBinary(p.Remote, rel, name, platform); err != nil {
 				return err
 			}

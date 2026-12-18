@@ -71,6 +71,7 @@ func SyncAll(gh remote.GitHubRemote, toolkitDir string, dryRun bool) error {
 	fmt.Fprintf(os.Stdout, "Syncing %d registered project(s) from %s\n\n", len(state.Projects), src.Dir)
 	var updated, skipped, failed int
 	var issues []string
+	var failErrs []error
 	for _, p := range state.Projects {
 		if st, err := os.Stat(p.Path); err != nil || !st.IsDir() {
 			fmt.Fprintf(os.Stderr, "Warning: skipping missing project: %s\n", p.Path)
@@ -94,6 +95,7 @@ func SyncAll(gh remote.GitHubRemote, toolkitDir string, dryRun bool) error {
 			issues = append(issues, p.Path+" (skipped)")
 		default:
 			failed++
+			failErrs = append(failErrs, fmt.Errorf("%s: %w", p.Path, err))
 			issues = append(issues, p.Path+" (failed)")
 		}
 	}
@@ -109,7 +111,7 @@ func SyncAll(gh remote.GitHubRemote, toolkitDir string, dryRun bool) error {
 		return nil
 	}
 	if failed > 0 {
-		return fmt.Errorf("sync had %d failure(s)", failed)
+		return fmt.Errorf("sync had %d failure(s): %w", failed, errors.Join(failErrs...))
 	}
 	return nil
 }
@@ -358,16 +360,18 @@ func Install(opts InstallOpts) error {
 	if opts.DryRun {
 		return nil
 	}
-	installed, err := installFiles(opts.Source.Dir, mode, root, sel.Rules)
-	if err != nil {
-		return err
-	}
 	state, err := catalog.LoadState(opts.ToolkitDir)
 	if err != nil {
 		return err
 	}
 	state.RegisterProject(root)
 	if err := catalog.SaveState(opts.ToolkitDir, state); err != nil {
+		return err
+	}
+	installed, err := installFiles(opts.Source.Dir, mode, root, sel.Rules)
+	if err != nil {
+		state.UnregisterProject(root)
+		_ = catalog.SaveState(opts.ToolkitDir, state)
 		return err
 	}
 	fmt.Fprintf(os.Stdout, "Installed to %s/.cursor/rules/%s/ (%s)\n\n", root, repoName, installed)

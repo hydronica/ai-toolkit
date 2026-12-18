@@ -168,9 +168,15 @@ func run(args []string) error {
 	if len(args) < 1 {
 		return fmt.Errorf("unknown command")
 	}
-	waitAutoUpdate, err := beginAutoUpdate(args[0])
-	if err != nil {
-		return err
+	var waitAutoUpdate func()
+	if skipAutoUpdate(args) {
+		waitAutoUpdate = func() {}
+	} else {
+		wait, err := beginAutoUpdate(args[0])
+		if err != nil {
+			return err
+		}
+		waitAutoUpdate = wait
 	}
 	defer waitAutoUpdate()
 	subArgv := args[1:]
@@ -194,6 +200,22 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("invalid command: %v", args[0])
 	}
+}
+
+func skipAutoUpdate(args []string) bool {
+	switch args[0] {
+	case "uninstall", "update":
+		return true
+	case "rules":
+		if len(args) < 2 {
+			return false
+		}
+		switch args[1] {
+		case "install", "sync", "purge", "unregister":
+			return true
+		}
+	}
+	return false
 }
 
 func beginAutoUpdate(cmd string) (func(), error) {

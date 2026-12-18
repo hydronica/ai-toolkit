@@ -234,7 +234,7 @@ func TestRun(t *testing.T) {
 			p.BinariesAction = "install"
 			p.SourceCommit = p.Release.Commit
 			p.SourceVersion = p.Release.Tag + "@" + p.Release.Commit[:7]
-			if _, err := Run(p); err != nil {
+			if _, err := Run(p, RunOpts{}); err != nil {
 				return runProfile{}, err
 			}
 			sum, err := layoutSummary()
@@ -275,7 +275,7 @@ func TestRun(t *testing.T) {
 		if err != nil {
 			return runProfile{}, err
 		}
-		if _, err := Run(p); err != nil {
+		if _, err := Run(p, RunOpts{}); err != nil {
 			return runProfile{}, err
 		}
 

@@ -387,10 +387,11 @@ func TestBranch(t *testing.T) {
 		API *Client
 	}
 	type branchExpect struct {
-		Repo          string
-		DefaultBranch string
-		HasPRData     bool
-		GHAuth        bool
+		Repo            string
+		DefaultBranch   string
+		HasPRData       bool
+		GHAuth          bool
+		MainKeepReason  string
 	}
 	fn := func(in input) (branchExpect, error) {
 		g, dir, err := copyTemplateRepo()
@@ -419,11 +420,19 @@ func TestBranch(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &doc); err != nil {
 			return branchExpect{}, err
 		}
+		mainKeep := ""
+		for _, k := range doc.Local.Keep {
+			if k.Branch == "main" {
+				mainKeep = k.Reason
+				break
+			}
+		}
 		return branchExpect{
-			Repo:          doc.Repo,
-			DefaultBranch: doc.DefaultBranch,
-			HasPRData:     doc.HasPRData,
-			GHAuth:        doc.GHAuth,
+			Repo:           doc.Repo,
+			DefaultBranch:  doc.DefaultBranch,
+			HasPRData:      doc.HasPRData,
+			GHAuth:         doc.GHAuth,
+			MainKeepReason: mainKeep,
 		}, nil
 	}
 	srv := newReportAPIServer(t, reportAPIOpts{login: "octo", prPerPage: 2, prPages: 1})
@@ -434,15 +443,15 @@ func TestBranch(t *testing.T) {
 		"json without api": {
 			Input: input{},
 			Expected: branchExpect{
-				Repo: "o/r", DefaultBranch: "topic",
-				HasPRData: false, GHAuth: false,
+				Repo: "o/r", DefaultBranch: "main",
+				HasPRData: false, GHAuth: false, MainKeepReason: "default",
 			},
 		},
 		"json sets has_pr_data when api present": {
 			Input: input{API: apiClient},
 			Expected: branchExpect{
-				Repo: "o/r", DefaultBranch: "topic",
-				HasPRData: true, GHAuth: true,
+				Repo: "o/r", DefaultBranch: "main",
+				HasPRData: true, GHAuth: true, MainKeepReason: "default",
 			},
 		},
 	}

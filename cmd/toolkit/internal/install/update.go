@@ -153,7 +153,8 @@ func MaybeStartAutoUpdate(opts AutoUpdateTriggerOpts) (wait func(), err error) {
 		st := CheckLocalRepo(root)
 		if st.Kind != RepoOK {
 			writeCleanupPrompt(opts.Err, st, root)
-			return noop, stampLastCheck(toolkitDir)
+			_ = stampLastCheck(toolkitDir)
+			return noop, nil
 		}
 	}
 	updateOpts := UpdateOpts{
@@ -285,8 +286,10 @@ func Update(opts UpdateOpts) (UpdateResult, error) {
 		errW = os.Stderr
 	}
 
-	if err := EnsureCatalogJSON(toolkitDir); err != nil {
-		return UpdateResult{}, err
+	if !opts.DryRun {
+		if err := EnsureCatalogJSON(toolkitDir); err != nil {
+			return UpdateResult{}, err
+		}
 	}
 	state, err := catalog.LoadState(toolkitDir)
 	if err != nil {
@@ -403,13 +406,11 @@ func applyUpdate(opts UpdateOpts, toolkitDir string, out, errW io.Writer) (Updat
 		return UpdateResult{Message: "up to date"}, nil
 	}
 
-	result, err := Run(plan)
+	result, err := Run(plan, RunOpts{Out: out, Err: errW, ToolkitDir: toolkitDir})
 	if err != nil {
 		return UpdateResult{}, err
 	}
-	if err := mergeInstallIntoCatalog(toolkitDir, result); err != nil {
-		return UpdateResult{}, err
-	}
+	_ = result
 	fmt.Fprintln(out, "ai-toolkit update complete.")
 	return UpdateResult{Applied: true, Message: "updated"}, nil
 }

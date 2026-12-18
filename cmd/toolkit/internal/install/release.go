@@ -12,16 +12,25 @@ import (
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/remote"
 )
 
+func releaseAssetName(binName, tag, platform string) string {
+	return binName + "_" + strings.TrimPrefix(tag, "v") + "_" + platform
+}
+
+func managedBinaryPath(binDir, name string) string {
+	dest := filepath.Join(binDir, name)
+	if runtime.GOOS == "windows" {
+		dest += ".exe"
+	}
+	return dest
+}
+
 func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, platform string) error {
-	assetName := name + "_" + strings.TrimPrefix(rel.Tag, "v") + "_" + platform
+	assetName := releaseAssetName(name, rel.Tag, platform)
 	url := rel.Assets[assetName]
 	if url == "" {
 		return fmt.Errorf("no release asset %s for platform %s", assetName, platform)
 	}
-	dest := filepath.Join(binTarget(), name)
-	if runtime.GOOS == "windows" && !strings.HasSuffix(dest, ".exe") {
-		dest += ".exe"
-	}
+	dest := managedBinaryPath(binTarget(), name)
 	if err := os.MkdirAll(binTarget(), 0o755); err != nil {
 		return err
 	}

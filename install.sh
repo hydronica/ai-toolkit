@@ -78,7 +78,7 @@ download_toolkit_binary() {
   [[ "${platform}" != windows_* ]] || dest="${dest}.exe"
   tmp="$(mktemp "${TMPDIR:-/tmp}/toolkit-download.XXXXXX")"
   trap 'rm -f "${tmp}"' RETURN
-  echo "Downloading toolkit ${tag} (${asset})..."
+  echo "Downloading toolkit ${tag} (${asset})..." >&2
   curl -fsSL "${url}" -o "${tmp}" || die "download failed"
   checksum_url="$(curl -fsSL "${GITHUB_API}" | sed -n 's/.*"browser_download_url": *"\([^\"]*checksums.txt[^\"]*\)".*/\1/p' | head -1)"
   if [[ -n "${checksum_url}" ]]; then
@@ -112,10 +112,12 @@ resolve_toolkit() {
     printf '%s' "${BIN_TARGET}/toolkit.exe"
     return 0
   fi
-  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-  if [[ -x "${script_dir}/scripts/toolkit" ]]; then
-    printf '%s' "${script_dir}/scripts/toolkit"
-    return 0
+  if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+    if [[ -x "${script_dir}/scripts/toolkit" ]]; then
+      printf '%s' "${script_dir}/scripts/toolkit"
+      return 0
+    fi
   fi
   download_toolkit_binary
 }

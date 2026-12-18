@@ -22,7 +22,7 @@ Organize tools for consumption via the install/uninstall scripts (Cursor integra
 clone and run `install.sh` or 
 
 ```
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/main/install.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/main/install.sh)"
 ```
 
 `[install.sh](install.sh)` installs toolkit assets **globally under your Cursor home layout**:
