@@ -50,13 +50,19 @@ func offlineGitHub() remote.GitHubRemote {
 
 func TestMakePlan(t *testing.T) {
 	type input struct {
-		Mode      string
-		Prior     Snapshot
-		RepairBin bool
+		Mode       string
+		Prior      Snapshot
+		RepairBin  bool
+		Local      bool
+		OffBranch  bool
+		LeaveClone   bool // chdir to home so cwd is not the fixture clone
+		ErrSubstring string
 	}
 	type expected struct {
 		AssetsAction   string
 		BinariesAction string
+		SourceKind     string
+		ErrSubstring   string
 	}
 
 	fn := func(in input) (expected, error) {
@@ -69,10 +75,21 @@ func TestMakePlan(t *testing.T) {
 		if err != nil {
 			return expected{}, err
 		}
-		restoreCwd := chdir(t, src)
-		defer restoreCwd()
+		if in.LeaveClone {
+			restoreCwd := chdir(t, home)
+			defer restoreCwd()
+		} else {
+			restoreCwd := chdir(t, src)
+			defer restoreCwd()
+		}
 		silence := discardStdio(t)
 		defer silence()
+
+		if in.OffBranch {
+			if err := runGitUpdate(src, "checkout", "-b", "feature"); err != nil {
+				return expected{}, err
+			}
+		}
 
 		if in.Prior.Commit != "" {
 			if _, err := fabricateInstalledLayout(home, src, in.Mode, Snapshot{}); err != nil {
@@ -103,29 +120,50 @@ func TestMakePlan(t *testing.T) {
 				}
 			}
 		}
-		p, err := MakePlan(prior, offlineGitHub())
+		p, err := MakePlan(prior, offlineGitHub(), in.Local)
 		if err != nil {
+			if in.ErrSubstring != "" {
+				if strings.Contains(err.Error(), in.ErrSubstring) {
+					return expected{ErrSubstring: in.ErrSubstring}, nil
+				}
+				return expected{}, fmt.Errorf("got err %q want substring %q", err, in.ErrSubstring)
+			}
 			return expected{}, err
 		}
-		return expected{AssetsAction: p.AssetsAction, BinariesAction: p.BinariesAction}, nil
+		if in.ErrSubstring != "" {
+			return expected{}, fmt.Errorf("expected error containing %q", in.ErrSubstring)
+		}
+		return expected{
+			AssetsAction:   p.AssetsAction,
+			BinariesAction: p.BinariesAction,
+			SourceKind:     p.SourceKind,
+		}, nil
 	}
 
 	cases := trial.Cases[input, expected]{
 		"skip unchanged": {
 			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "link", Source: "local"}},
-			Expected: expected{AssetsAction: "skip", BinariesAction: "skip"},
+			Expected: expected{AssetsAction: "skip", BinariesAction: "skip", SourceKind: "local"},
 		},
 		"mode change in catalog reinstalls": {
 			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "copy", Source: "local"}},
-			Expected: expected{AssetsAction: "repair", BinariesAction: "skip"},
+			Expected: expected{AssetsAction: "repair", BinariesAction: "skip", SourceKind: "local"},
 		},
 		"repair missing binary": {
 			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "link", Source: "local"}, RepairBin: true},
-			Expected: expected{AssetsAction: "repair", BinariesAction: "install"},
+			Expected: expected{AssetsAction: "repair", BinariesAction: "install", SourceKind: "local"},
 		},
 		"install when no prior": {
 			Input:    input{Mode: "link", Prior: Snapshot{}},
-			Expected: expected{AssetsAction: "install", BinariesAction: "install"},
+			Expected: expected{AssetsAction: "install", BinariesAction: "install", SourceKind: "local"},
+		},
+		"local on feature branch": {
+			Input:    input{Mode: "link", Prior: Snapshot{}, Local: true, OffBranch: true},
+			Expected: expected{AssetsAction: "install", BinariesAction: "install", SourceKind: "local"},
+		},
+		"local requires clone": {
+			Input:    input{Local: true, LeaveClone: true, ErrSubstring: "--local requires a local ai-toolkit clone"},
+			Expected: expected{ErrSubstring: "--local requires a local ai-toolkit clone"},
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
@@ -185,7 +223,7 @@ func TestRun(t *testing.T) {
 			defer os.RemoveAll(work)
 			restoreWork := chdir(t, work)
 			defer restoreWork()
-			p, err := MakePlan(Snapshot{}, gh)
+			p, err := MakePlan(Snapshot{}, gh, false)
 			if err != nil {
 				return runProfile{}, err
 			}
@@ -233,7 +271,7 @@ func TestRun(t *testing.T) {
 			}
 		}
 
-		p, err := MakePlan(Snapshot{Mode: in.Mode}, offlineGitHub())
+		p, err := MakePlan(Snapshot{Mode: in.Mode}, offlineGitHub(), false)
 		if err != nil {
 			return runProfile{}, err
 		}

@@ -47,7 +47,7 @@ func EnsureCatalogJSON(toolkitDir string) error {
 func findMigrateToCatalogScript() (string, error) {
 	cwd, err := os.Getwd()
 	if err == nil {
-		if root, ok := resolveLocalSourceRoot(cwd); ok {
+		if root := resolveLocalSourceRoot(cwd); root != "" {
 			p := filepath.Join(root, "scripts", "migrate-to-catalog.sh")
 			if isExecutableScript(p) {
 				return p, nil

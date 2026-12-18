@@ -59,6 +59,7 @@ type UpdateOpts struct {
 	In         io.Reader // stdin for confirm; nil uses os.Stdin
 	Apply      bool      // --yes / -y: apply without prompt
 	DryRun     bool      // --dry-run / -d: print plan only (no apply)
+	Local      bool      // --local: install from clone HEAD on any branch
 }
 
 // UpdateResult summarizes an update run.
@@ -207,11 +208,21 @@ func writeCleanupPrompt(w io.Writer, st RepoStatus, root string) {
 	}
 }
 
-func localRepoGate(state catalog.State, plan Plan, toolkitDir string) (root string, st RepoStatus) {
-	if plan.SourceKind == "local" {
+func repoAllowsUpdate(st RepoStatus, local bool) bool {
+	if st.Kind == RepoOK {
+		return true
+	}
+	return local && st.Kind == RepoWrongBranch
+}
+
+func localRepoGate(state catalog.State, plan Plan, toolkitDir string, local bool) (root string, st RepoStatus) {
+	if plan.SourceKind == "local" || local {
 		root = plan.SourceRoot
 		if root == "" {
 			root = ResolveSourceRoot(state, toolkitDir)
+		}
+		if root == "" && local {
+			root = resolveLocalSourceRoot("")
 		}
 		return root, CheckLocalRepo(root)
 	}
@@ -283,7 +294,7 @@ func Update(opts UpdateOpts) (UpdateResult, error) {
 	}
 
 	prior := snapshotFromState(state, toolkitDir)
-	plan, err := MakePlan(prior, opts.GitHub)
+	plan, err := MakePlan(prior, opts.GitHub, opts.Local)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -306,8 +317,8 @@ func Update(opts UpdateOpts) (UpdateResult, error) {
 		return UpdateResult{Message: "up to date"}, nil
 	}
 
-	localRoot, repoSt := localRepoGate(state, plan, toolkitDir)
-	if localRoot != "" && repoSt.Kind != RepoOK {
+	localRoot, repoSt := localRepoGate(state, plan, toolkitDir, opts.Local)
+	if localRoot != "" && !repoAllowsUpdate(repoSt, opts.Local) {
 		writeCleanupPrompt(errW, repoSt, localRoot)
 		_ = stampLastCheck(toolkitDir)
 		return UpdateResult{Message: "skipped"}, nil
@@ -355,10 +366,10 @@ func applyUpdate(opts UpdateOpts, toolkitDir string, out, errW io.Writer) (Updat
 		return UpdateResult{}, err
 	}
 
-	if state.Source == "local" {
+	if state.Source == "local" && !opts.Local {
 		root := ResolveSourceRoot(state, toolkitDir)
 		st := CheckLocalRepo(root)
-		if st.Kind != RepoOK {
+		if !repoAllowsUpdate(st, false) {
 			writeCleanupPrompt(errW, st, root)
 			_ = stampLastCheck(toolkitDir)
 			return UpdateResult{Message: "skipped"}, nil
@@ -372,9 +383,17 @@ func applyUpdate(opts UpdateOpts, toolkitDir string, out, errW io.Writer) (Updat
 	}
 
 	prior := snapshotFromState(state, toolkitDir)
-	plan, err := MakePlan(prior, opts.GitHub)
+	plan, err := MakePlan(prior, opts.GitHub, opts.Local)
 	if err != nil {
 		return UpdateResult{}, err
+	}
+	if opts.Local {
+		st := CheckLocalRepo(plan.SourceRoot)
+		if !repoAllowsUpdate(st, true) {
+			writeCleanupPrompt(errW, st, plan.SourceRoot)
+			_ = stampLastCheck(toolkitDir)
+			return UpdateResult{Message: "skipped"}, nil
+		}
 	}
 	if !plan.NeedsWork() {
 		fmt.Fprintln(out, "ai-toolkit is up to date.")

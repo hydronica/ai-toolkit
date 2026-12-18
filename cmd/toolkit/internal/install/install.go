@@ -55,7 +55,9 @@ type Plan struct {
 	InstalledMode    string
 	InstalledSource  string
 	SourceRoot       string
+	Branch           string // current branch when LocalForced
 	UsedFallback     bool
+	LocalForced      bool // toolkit update --local
 	Remote           remote.GitHubRemote
 	Release          remote.Release // zero Tag when the latest release could not be fetched
 }
@@ -117,24 +119,24 @@ func versionsMatch(a, b string) bool {
 	return na != "" && na == nb
 }
 
-// resolveLocalSourceRoot finds an ai-toolkit git toplevel from cwd, if any.
-func resolveLocalSourceRoot(cwd string) (string, bool) {
+// resolveLocalSourceRoot finds an ai-toolkit git toplevel from cwd. Empty string means not found.
+func resolveLocalSourceRoot(cwd string) string {
 	if cwd == "" {
 		var err error
 		cwd, err = os.Getwd()
 		if err != nil {
-			return "", false
+			return ""
 		}
 	}
 	out, err := exec.Command("git", "-C", cwd, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
-		return "", false
+		return ""
 	}
 	top := strings.TrimSpace(string(out))
 	if !strings.EqualFold(filepath.Base(top), repoName) {
-		return "", false
+		return ""
 	}
-	return top, true
+	return top
 }
 
 func validateSourceRoot(root string) error {
@@ -213,7 +215,7 @@ func binaryInstalledVersion(binTarget, name string) string {
 }
 
 // MakePlan resolves source/mode from the catalog Snapshot and cwd; decides skip|install|repair.
-func MakePlan(prior Snapshot, gh remote.GitHubRemote) (Plan, error) {
+func MakePlan(prior Snapshot, gh remote.GitHubRemote, forceLocal bool) (Plan, error) {
 	p := Plan{
 		InstalledCommit:  prior.Commit,
 		InstalledVersion: prior.Version,
@@ -221,22 +223,47 @@ func MakePlan(prior Snapshot, gh remote.GitHubRemote) (Plan, error) {
 		InstalledSource:  prior.Source,
 		Remote:           gh,
 	}
-	release, releaseErr := gh.LatestRelease()
-	p.Release = release
-
+	var release remote.Release
+	var releaseErr error
 	sourceKind := "online"
 	sourceRoot := ""
-	if local, ok := resolveLocalSourceRoot(""); ok {
-		if err := validateSourceRoot(local); err != nil {
-			return Plan{}, err
-		}
-		// Offline or API failure: still prefer local when present.
-		if releaseErr != nil || localIsAtOrAhead(local, release.Commit) {
-			sourceKind = "local"
+
+	if forceLocal {
+		p.LocalForced = true
+		if local := resolveLocalSourceRoot(""); local != "" {
+			if err := validateSourceRoot(local); err != nil {
+				return Plan{}, err
+			}
 			sourceRoot = local
+		} else if prior.SourceRoot != "" {
+			if err := validateSourceRoot(prior.SourceRoot); err != nil {
+				return Plan{}, fmt.Errorf("--local: %w", err)
+			}
+			sourceRoot = prior.SourceRoot
+		}
+		if sourceRoot == "" {
+			return Plan{}, fmt.Errorf("--local requires a local ai-toolkit clone (run from the repo or set source_root in catalog.json)")
+		}
+		sourceKind = "local"
+		p.Branch = gitBranch(sourceRoot)
+	} else {
+		release, releaseErr = gh.LatestRelease()
+		p.Release = release
+	}
+
+	if !forceLocal {
+		if local := resolveLocalSourceRoot(""); local != "" {
+			if err := validateSourceRoot(local); err != nil {
+				return Plan{}, err
+			}
+			// Offline or API failure: still prefer local when present.
+			if releaseErr != nil || localIsAtOrAhead(local, release.Commit) {
+				sourceKind = "local"
+				sourceRoot = local
+			}
 		}
 	}
-	if sourceKind == "online" && prior.Source == "local" && prior.SourceRoot != "" {
+	if !forceLocal && sourceKind == "online" && prior.Source == "local" && prior.SourceRoot != "" {
 		if err := validateSourceRoot(prior.SourceRoot); err == nil {
 			if releaseErr != nil || localIsAtOrAhead(prior.SourceRoot, release.Commit) {
 				sourceKind = "local"
@@ -435,7 +462,11 @@ func FormatPlan(p Plan) string {
 	if len(short) > 7 {
 		short = short[:7]
 	}
-	fmt.Fprintf(&b, "  Source:     %s (%s) %s %s\n", short, p.SourceVersion, p.Mode, p.SourceKind)
+	if p.LocalForced && p.Branch != "" {
+		fmt.Fprintf(&b, "  Source:     %s (%s) %s %s (branch %s)\n", short, p.SourceVersion, p.Mode, p.SourceKind, p.Branch)
+	} else {
+		fmt.Fprintf(&b, "  Source:     %s (%s) %s %s\n", short, p.SourceVersion, p.Mode, p.SourceKind)
+	}
 	switch p.AssetsAction {
 	case "skip":
 		b.WriteString("  Assets:     skip (unchanged)\n")
@@ -734,6 +765,9 @@ func repairManagedBinaries(sourceRoot string) error {
 func ensureBinaries(p Plan, sourceRoot string) error {
 	if p.SourceKind == "local" && commandExists("go") && fileExists(filepath.Join(sourceRoot, "Makefile")) {
 		return installManagedBinaries(sourceRoot, p.Mode)
+	}
+	if p.LocalForced && p.BinariesAction == "install" {
+		return fmt.Errorf("--local requires Go and a Makefile in the clone to build binaries")
 	}
 	if p.SourceKind == "local" {
 		fmt.Fprintln(os.Stderr, "Warning: Go not available; downloading release binaries instead.")

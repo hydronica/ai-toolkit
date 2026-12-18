@@ -54,11 +54,15 @@ Usage:
 const updateHelp = `toolkit update — install or refresh global Cursor assets and binaries
 
 Usage:
-  toolkit update [--dry-run|-d] [--yes|-y]
+  toolkit update [--dry-run|-d] [--yes|-y] [--local]
 
 Prints an update plan. With no flags on a TTY, prompts before applying when the
 plan requires changes. --dry-run prints the plan only. --yes applies without a
 prompt (used by install.sh and background auto-update).
+
+--local installs from the current ai-toolkit clone HEAD on any branch (no git
+pull, no GitHub release fetch). Use it to test a feature branch without merging
+to main. One-shot only; auto-update never uses --local.
 
 Mode and install snapshot come from ~/.cursor/ai-toolkit/catalog.json. Local
 clones default to link mode; online installs use copy. Edit catalog.json "mode"
@@ -214,10 +218,12 @@ func beginAutoUpdate(cmd string) (func(), error) {
 func runUpdate(rest []string) error {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	dryRun := fs.Bool("dry-run", false, "print plan without changes")
-	dryRunShort := fs.Bool("d", false, "alias for --dry-run")
-	yes := fs.Bool("yes", false, "apply without prompt")
-	yesShort := fs.Bool("y", false, "alias for --yes")
+	var dryRun, yes, local bool
+	fs.BoolVar(&dryRun, "dry-run", false, "print plan without changes")
+	fs.BoolVar(&dryRun, "d", false, "alias for --dry-run")
+	fs.BoolVar(&yes, "yes", false, "apply without prompt")
+	fs.BoolVar(&yes, "y", false, "alias for --yes")
+	fs.BoolVar(&local, "local", false, "install from local clone HEAD (any branch)")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, updateHelp) }
 	if err := fs.Parse(rest); err != nil {
 		return err
@@ -225,13 +231,7 @@ func runUpdate(rest []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	if *dryRunShort {
-		*dryRun = true
-	}
-	if *yesShort {
-		*yes = true
-	}
-	if *dryRun && *yes {
+	if dryRun && yes {
 		return fmt.Errorf("cannot use --dry-run and --yes together")
 	}
 	_, err := install.Update(install.UpdateOpts{
@@ -240,8 +240,9 @@ func runUpdate(rest []string) error {
 		Out:        os.Stdout,
 		Err:        os.Stderr,
 		In:         os.Stdin,
-		Apply:      *yes,
-		DryRun:     *dryRun,
+		Apply:      yes,
+		DryRun:     dryRun,
+		Local:      local,
 	})
 	return err
 }
@@ -249,12 +250,13 @@ func runUpdate(rest []string) error {
 func runUninstall(rest []string) error {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	purge := fs.Bool("purge-project-rules", false, "purge project rules before uninstall")
+	var purge bool
+	fs.BoolVar(&purge, "purge-project-rules", false, "purge project rules before uninstall")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, uninstallHelp) }
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
-	return install.Uninstall(*purge)
+	return install.Uninstall(purge)
 }
 
 func runAttribution(rest []string) error {
@@ -294,7 +296,8 @@ func runRules(rest []string) error {
 func runRulesInstall(rest []string, toolkitDir string) error {
 	fs := flag.NewFlagSet("rules install", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	dryRun := fs.Bool("dry-run", false, "print plan without installing")
+	var dryRun bool
+	fs.BoolVar(&dryRun, "dry-run", false, "print plan without installing")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, rulesHelp) }
 	if err := fs.Parse(rest); err != nil {
 		return err
@@ -313,7 +316,7 @@ func runRulesInstall(rest []string, toolkitDir string) error {
 	err = rules.InstallProject(rules.InstallOpts{
 		ProjectRoot: projectArg,
 		Mode:        state.Mode,
-		DryRun:      *dryRun,
+		DryRun:      dryRun,
 		ToolkitDir:  toolkitDir,
 		Manifest:    catalog.DefaultManifest,
 		Remote:      githubRemote,
@@ -321,7 +324,7 @@ func runRulesInstall(rest []string, toolkitDir string) error {
 	if err != nil {
 		return err
 	}
-	if *dryRun {
+	if dryRun {
 		fmt.Fprintln(os.Stdout, "Dry run — no files written.")
 	}
 	return nil
@@ -363,11 +366,12 @@ func runRulesUnregister(rest []string, toolkitDir string) error {
 func runRulesPurge(rest []string, toolkitDir string) error {
 	fs := flag.NewFlagSet("rules purge", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	purgeAll := fs.Bool("purge-all", false, "purge all registered projects")
+	var purgeAll bool
+	fs.BoolVar(&purgeAll, "purge-all", false, "purge all registered projects")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
-	if *purgeAll {
+	if purgeAll {
 		if fs.NArg() > 0 {
 			return fmt.Errorf("unexpected arguments with --purge-all: %v", fs.Args())
 		}

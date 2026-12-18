@@ -179,6 +179,10 @@ Optional **clients** and **service structs** (`*Client`, `*Store`, …) are ofte
 4. Long function where a named block aids reading → extract with real behavior  
 5. Wrapper exists only to rename `strings.Join` / `fmt.Sprintf` / etc. → **do not extract**
 
+### Flag: `*Var` or pointer-returning constructor?
+
+Prefer `*Var` variants (`BoolVar`, `StringVar`, `IntVar`, `DurationVar`, …) writing into a local variable (e.g. `StringVar(&base, …)`) over pointer-returning `Bool()`, `String()`, …; bind aliases to the same variable.
+
 ### Struct field: value vs pointer?
 
 Default to a **value**. Use a pointer **only** when the type's zero value is not an acceptable empty field — you need unset to mean something other than zero.

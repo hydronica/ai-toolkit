@@ -172,6 +172,8 @@ func TestUpdate(t *testing.T) {
 		Dirty     bool
 		Stale     bool
 		UpToDate  bool
+		Local     bool
+		OffBranch bool
 	}
 	type expected struct {
 		Message string
@@ -193,6 +195,12 @@ func TestUpdate(t *testing.T) {
 		defer restoreCwd()
 		silence := discardStdio(t)
 		defer silence()
+
+		if in.OffBranch {
+			if err := runGitUpdate(src, "checkout", "-b", "feature"); err != nil {
+				return expected{}, err
+			}
+		}
 
 		snap, err := fabricateInstalledLayout(home, src, "link", Snapshot{})
 		if err != nil {
@@ -241,6 +249,7 @@ func TestUpdate(t *testing.T) {
 			In:         stdin,
 			Apply:      in.Apply,
 			DryRun:     in.DryRun,
+			Local:      in.Local,
 		})
 		if err != nil {
 			return expected{}, err
@@ -267,6 +276,14 @@ func TestUpdate(t *testing.T) {
 		"up to date": {
 			Input:    input{Apply: true, UpToDate: true},
 			Expected: expected{Message: "up to date", Plan: false},
+		},
+		"off branch blocks default apply": {
+			Input:    input{Apply: true, Stale: true, OffBranch: true},
+			Expected: expected{Message: "skipped", Plan: false},
+		},
+		"local on feature branch dry-run shows branch": {
+			Input:    input{DryRun: true, Stale: true, OffBranch: true, Local: true},
+			Expected: expected{Message: "dry-run", Plan: true},
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
