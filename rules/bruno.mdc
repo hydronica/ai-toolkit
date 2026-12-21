@@ -10,6 +10,28 @@ Checked-in requests are **HTTP regression**. **README, `bruno/*.md`, and same-fo
 
 Do not introduce a parallel base URL variable or copy collection-level token/OAuth scripts into individual requests. Do not commit static tokens to work around 401s—fix env/globals per repo docs.
 
+## Variables
+
+### Naming
+
+| Do | Avoid |
+|----|--------|
+| Short, concise names (`sec_pub_sid`, `sec_report_id`) | Long repeated prefixes (`security_results_publisher_sid`) |
+| One clear concept per name | **Stuttering** — repeating folder or feature in every var (`security_security_…`, `results_summary_results_…`) |
+| `bru.setVar` / `{{var}}` in requests | Hardcoding the same ID in URL, query, and body when it must stay in sync |
+
+Use **environment** (`vars` in `.bru` environments) for values that change with target host or secrets (`origin`, tokens). **Folder** vars are regression fixtures—literal `bru.setVar` defaults in `script:pre-request`, not `getEnvVar` lookups.
+
+### Where to define
+
+| Scope | When | How |
+|-------|------|-----|
+| **Collection** | Shared across the whole collection (e.g. `origin`, OAuth token cache) | **`collection.bru`** — **ask the user** before adding or renaming collection vars; do not duplicate token/base-URL logic elsewhere. |
+| **Folder** | Same value on **multiple requests** in that folder (suite SIDs, report IDs, flow IDs) | **`folder.bru`** `script:pre-request` with literal `bru.setVar`; comment purpose and QA repro intent. If the folder is often run alone, set vars there even when a parent folder also sets them (duplicate minimal block + comment pointing at parent). |
+| **Request** | Used by **one** `.bru` only | That file’s `script:pre-request` / `script:post-response`, or inline in the request—do not promote to folder without a second consumer. |
+
+Document folder var names and fixed values in the nearest `folder.bru` `docs` table when non-obvious.
+
 ## Auth
 
 | Situation | Rule |
