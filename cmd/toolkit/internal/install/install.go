@@ -515,6 +515,7 @@ func Uninstall(purgeProjectRules bool) error {
 			return fmt.Errorf("purge project rules: %w", err)
 		}
 	}
+	removeCuseHooks()
 	for _, resource := range resourceTypes {
 		target := filepath.Join(cursorDir(), resource, repoName)
 		_ = os.RemoveAll(target)
@@ -554,7 +555,9 @@ func migrateLegacyBinTarget(out io.Writer) error {
 	// catalog.json may have been created through the legacy symlink
 	// (EnsureCatalogJSON runs before Run) or may pre-date the update;
 	// either way it holds user configuration and must survive conversion.
-	preserved := []string{catalog.CatalogFileName, "projects.registry", "install-manifest.json", "rules-source", ".env"}
+	// cuse.db* is cuse's local chat-cost database and likewise must not be
+	// orphaned in the legacy scripts directory.
+	preserved := []string{catalog.CatalogFileName, "projects.registry", "install-manifest.json", "rules-source", ".env", "cuse.db", "cuse.db-wal", "cuse.db-shm"}
 	for _, base := range preserved {
 		path := filepath.Join(legacyLink, base)
 		if !exists(path) {

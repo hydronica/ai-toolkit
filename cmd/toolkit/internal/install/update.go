@@ -503,6 +503,7 @@ func applyUpdate(opts UpdateOpts, toolkitDir string, out, errW io.Writer) (Updat
 		return UpdateResult{}, err
 	}
 	_ = result
+	ensureCuseHooks(errW)
 	fmt.Fprintln(out, "ai-toolkit update complete.")
 	return UpdateResult{Applied: true, Message: "updated"}, nil
 }
