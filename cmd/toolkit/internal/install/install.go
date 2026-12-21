@@ -117,7 +117,11 @@ func Run(p Plan, opts RunOpts) (Snapshot, error) {
 			cursorDir(), repoName, p.Mode, p.SourceKind)
 	}
 	if p.AssetsAction != "skip" {
-		fmt.Fprintf(out, "Installed bin directory at %s (from %s/).\n", binTarget(), binSourceDir)
+		fmt.Fprintf(out, "Installed toolkit directory at %s.\n", binTarget())
+		if time.Now().Before(legacyShimCutoff) {
+			fmt.Fprintf(out, "Installed legacy *_sum.sh shims (use toolkit subcommands; removed after %s).\n",
+				legacyShimCutoff.Format("2006-01-02"))
+		}
 		fmt.Fprintf(out, "Installed rules source at %s (from %s/).\n", rulesTarget(), rulesDir)
 	}
 	fmt.Fprintf(out, "\nTo run the bundled scripts from anywhere, add this to your shell config (e.g. ~/.zshrc or ~/.bashrc):\n")
@@ -142,7 +146,7 @@ func installAssets(sourceRoot, mode, action string, out, errW io.Writer) error {
 			return err
 		}
 	}
-	if err := installBin(sourceRoot, mode, out, errW); err != nil {
+	if err := installLegacyShims(binTarget(), time.Now(), out); err != nil {
 		return err
 	}
 	return installRulesSource(sourceRoot, mode, errW)
@@ -204,72 +208,38 @@ func swapInstallTarget(target string, install func(dest string) error) error {
 	return nil
 }
 
-func installBin(sourceRoot, mode string, out, errW io.Writer) error {
+func installLegacyShims(binDir string, now time.Time, out io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
 	if err := migrateLegacyBinTarget(out); err != nil {
 		return err
 	}
-	target := binTarget()
-	if err := os.MkdirAll(target, 0o755); err != nil {
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir bin target: %w", err)
 	}
-	srcDir := filepath.Join(sourceRoot, binSourceDir)
-	entries, err := os.ReadDir(srcDir)
-	if err != nil {
-		return fmt.Errorf("read scripts: %w", err)
+	for _, name := range staleBinInstallFiles {
+		_ = os.Remove(filepath.Join(binDir, name))
 	}
-	var sourceNames []string
-	for _, e := range entries {
-		base := e.Name()
-		switch base {
-		case "cuse", "db-query", "toolkit", "projects.registry", "install-manifest.json", "rules-source":
-			continue
+	cutoffDate := legacyShimCutoff.Format("2006-01-02")
+	if !now.Before(legacyShimCutoff) {
+		for _, shim := range legacyShims {
+			_ = os.Remove(filepath.Join(binDir, shim.file))
 		}
-		if base == ".env" && fileExists(filepath.Join(target, ".env")) {
-			continue
-		}
-		sourceNames = append(sourceNames, base)
-		dest := filepath.Join(target, base)
-		_ = os.RemoveAll(dest)
-		src := filepath.Join(srcDir, base)
-		if mode == "link" {
-			if err := safeSymlink(src, dest, errW); err != nil {
-				return err
-			}
-			continue
-		}
-		if e.IsDir() {
-			if err := copyPath(src, dest); err != nil {
-				return err
-			}
-		} else {
-			if err := copyFile(src, dest); err != nil {
-				return err
-			}
-			if strings.HasSuffix(base, ".sh") {
-				_ = os.Chmod(dest, 0o755)
-			}
-		}
+		return nil
 	}
-	// Remove stale managed entries not in source.
-	destEntries, err := os.ReadDir(target)
-	if err != nil {
-		return err
-	}
-	preserve := map[string]bool{
-		"projects.registry": true, ".env": true, "rules-source": true,
-		"cuse": true, "db-query": true, "install-manifest.json": true,
-		"catalog.json": true, "toolkit": true, ".update.lock": true,
-	}
-	nameSet := map[string]bool{}
-	for _, n := range sourceNames {
-		nameSet[n] = true
-	}
-	for _, e := range destEntries {
-		base := e.Name()
-		if preserve[base] || nameSet[base] {
-			continue
+	for _, shim := range legacyShims {
+		dest := filepath.Join(binDir, shim.file)
+		// Old link-mode installs left symlinks (often broken after scripts/ removal).
+		_ = os.Remove(dest)
+		body := fmt.Sprintf(`#!/usr/bin/env bash
+set -euo pipefail
+echo "Deprecated: %s — use 'toolkit %s' instead (toolkit %s -help). This shim is removed after %s." >&2
+exec toolkit %s "$@"
+`, shim.file, shim.command, shim.command, cutoffDate, shim.command)
+		if err := os.WriteFile(dest, []byte(body), 0o755); err != nil {
+			return fmt.Errorf("write legacy shim %s: %w", shim.file, err)
 		}
-		_ = os.RemoveAll(filepath.Join(target, base))
 	}
 	return nil
 }
@@ -300,34 +270,39 @@ func repairAssets(sourceRoot, mode string, out, errW io.Writer) error {
 			return err
 		}
 	}
-	if err := installBin(sourceRoot, mode, out, errW); err != nil {
+	if err := installLegacyShims(binTarget(), time.Now(), out); err != nil {
 		return err
 	}
-	if mode == "link" {
-		return repairManagedBinaries(sourceRoot, errW)
-	}
-	return nil
+	return repairManagedBinaries(sourceRoot, out, errW)
 }
 
-func repairManagedBinaries(sourceRoot string, errW io.Writer) error {
+func repairManagedBinaries(sourceRoot string, out, errW io.Writer) error {
+	if !commandExists("go") || !fileExists(filepath.Join(sourceRoot, "Makefile")) {
+		return nil
+	}
+	needRebuild := false
 	for _, name := range managedBinaries {
-		src := filepath.Join(sourceRoot, binSourceDir, name)
-		dest := filepath.Join(binTarget(), name)
-		if linkTargetMatches(dest, src) {
-			continue
+		if !isExecutable(managedBinaryPath(binTarget(), name)) {
+			needRebuild = true
+			break
 		}
-		if !fileExists(src) && commandExists("go") && fileExists(filepath.Join(sourceRoot, "Makefile")) {
-			ver, err := localBinarySourceVersion(sourceRoot)
-			if err == nil {
-				_ = exec.Command("make", "-C", sourceRoot, name, "VERSION="+ver).Run()
-			}
-		}
-		if !fileExists(src) {
-			continue
-		}
-		_ = os.RemoveAll(dest)
-		if err := safeSymlink(src, dest, errW); err != nil {
-			return err
+	}
+	if !needRebuild {
+		return nil
+	}
+	ver, err := localBinarySourceVersion(sourceRoot)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver, "GOBIN="+binTarget())
+	cmd.Stdout = out
+	cmd.Stderr = errW
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("make rebuild: %w", err)
+	}
+	for _, name := range managedBinaries {
+		if !isExecutable(managedBinaryPath(binTarget(), name)) {
+			return fmt.Errorf("binary still missing after rebuild: %s", name)
 		}
 	}
 	return nil
@@ -405,7 +380,7 @@ func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, pla
 
 func ensureBinaries(p Plan, sourceRoot string, out, errW io.Writer) error {
 	if p.SourceKind == "local" && commandExists("go") && fileExists(filepath.Join(sourceRoot, "Makefile")) {
-		return installManagedBinaries(sourceRoot, p.Mode, out, errW)
+		return installManagedBinaries(sourceRoot, out, errW)
 	}
 	if p.LocalForced && p.BinariesAction == "install" {
 		return fmt.Errorf("--local requires Go and a Makefile in the clone to build binaries")
@@ -434,7 +409,7 @@ func ensureBinaries(p Plan, sourceRoot string, out, errW io.Writer) error {
 	return nil
 }
 
-func installManagedBinaries(sourceRoot, mode string, out, errW io.Writer) error {
+func installManagedBinaries(sourceRoot string, out, errW io.Writer) error {
 	if !commandExists("go") {
 		return fmt.Errorf("missing required command: go")
 	}
@@ -442,35 +417,20 @@ func installManagedBinaries(sourceRoot, mode string, out, errW io.Writer) error 
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver)
+	destBin := binTarget()
+	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver, "GOBIN="+destBin)
 	cmd.Stdout = out
 	cmd.Stderr = errW
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("make cuse db-query: %w", err)
+		return fmt.Errorf("make cuse db-query toolkit: %w", err)
 	}
 	for _, name := range managedBinaries {
-		src := filepath.Join(sourceRoot, binSourceDir, name)
-		dest := filepath.Join(binTarget(), name)
-		if !fileExists(src) {
-			return fmt.Errorf("built binary missing: %s", src)
-		}
-		_ = os.RemoveAll(dest)
-		if mode == "link" {
-			if err := safeSymlink(src, dest, errW); err != nil {
-				return err
-			}
-		} else {
-			if err := copyFile(src, dest); err != nil {
-				return err
-			}
-			_ = os.Chmod(dest, 0o755)
+		dest := managedBinaryPath(destBin, name)
+		if !isExecutable(dest) {
+			return fmt.Errorf("built binary missing or not executable: %s", dest)
 		}
 	}
-	if mode == "link" {
-		fmt.Fprintf(out, "Linked binaries from %s/%s into %s\n", sourceRoot, binSourceDir, binTarget())
-	} else {
-		fmt.Fprintf(out, "Built binaries from local source into %s\n", binTarget())
-	}
+	fmt.Fprintf(out, "Built binaries from local source into %s\n", destBin)
 	return nil
 }
 

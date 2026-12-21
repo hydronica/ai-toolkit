@@ -10,21 +10,26 @@ VERSION ?= $(shell \
 	           | awk '{print $$1}' | cut -c1-12); \
 	  printf '%s-dirty@%s' "$$base" "$$hash"; \
 	fi)
-GOBIN := $(CURDIR)/scripts
+# Default install location; override with make GOBIN=/path for CI or tests.
+GOBIN ?= $(HOME)/.cursor/ai-toolkit
 
 .PHONY: build clean test test-coverage cuse db-query toolkit
 
 build: cuse db-query toolkit
 
 cuse:
+	@mkdir -p $(GOBIN)
 	go -C cmd/cuse build -ldflags "-X main.version=$(VERSION)" -o $(GOBIN)/cuse .
 
 db-query:
+	@mkdir -p $(GOBIN)
 	go -C cmd/db-query build -ldflags "-X main.version=$(VERSION)" -o $(GOBIN)/db-query .
 
 toolkit:
+	@mkdir -p $(GOBIN)
 	go -C cmd/toolkit build -ldflags "-X main.version=$(VERSION)" -o $(GOBIN)/toolkit .
 
+# With the default GOBIN, clean removes binaries from ~/.cursor/ai-toolkit.
 clean:
 	rm -f $(GOBIN)/cuse $(GOBIN)/db-query $(GOBIN)/toolkit
 

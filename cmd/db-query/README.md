@@ -7,7 +7,7 @@ Supported: Oracle, Postgres, MySQL, SQLite, BigQuery, MongoDB.
 ## Install
 
 ```bash
-make db-query          # from repo root → scripts/db-query
+make db-query          # from repo root → ~/.cursor/ai-toolkit/db-query by default
 go install .           # from this directory
 ```
 
@@ -81,7 +81,7 @@ Add to `.cursor/mcp.json`:
 {
   "mcpServers": {
     "db-query": {
-      "command": "/path/to/scripts/db-query",
+      "command": "${userHome}/.cursor/ai-toolkit/db-query",
       "args": ["-mcp"]
     }
   }

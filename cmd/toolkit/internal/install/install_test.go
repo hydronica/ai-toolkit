@@ -58,23 +58,23 @@ func TestRun(t *testing.T) {
 		Legacy bool
 		Online bool
 	}
-	linkLines := []string{
+	// Binaries are always real files in ~/.cursor/ai-toolkit; link mode applies to Cursor assets only.
+	binaryLayoutLines := []string{
+		"cuse: file",
+		"db-query: file",
+		"toolkit: file",
+	}
+	linkAssetLines := []string{
 		"commands/ai-toolkit: link",
 		"skills/ai-toolkit: link",
 		"agents/ai-toolkit: link",
 		"rules-source: link",
-		"cuse: link",
-		"db-query: link",
-		"toolkit: link",
 	}
-	copyLines := []string{
+	copyAssetLines := []string{
 		"commands/ai-toolkit: dir",
 		"skills/ai-toolkit: dir",
 		"agents/ai-toolkit: dir",
 		"rules-source: dir",
-		"cuse: file",
-		"db-query: file",
-		"toolkit: file",
 	}
 
 	fn := func(in input) (runProfile, error) {
@@ -148,8 +148,8 @@ func TestRun(t *testing.T) {
 			if !strings.Contains(sum, "commands/ai-toolkit") {
 				return runProfile{}, fmt.Errorf("online missing commands: %s", sum)
 			}
-			if !strings.Contains(sum, "cuse: file") && !strings.Contains(sum, "cuse: link") {
-				return runProfile{}, fmt.Errorf("online missing cuse in: %s", sum)
+			if !strings.Contains(sum, "cuse: file") {
+				return runProfile{}, fmt.Errorf("online missing cuse binary file in: %s", sum)
 			}
 			return runProfile{Kind: "ONLINE", StdoutLeak: leak}, nil
 		}
@@ -164,13 +164,14 @@ func TestRun(t *testing.T) {
 		if in.Legacy {
 			cursor := filepath.Join(home, ".cursor")
 			_ = os.MkdirAll(cursor, 0o755)
-			scripts := filepath.Join(src, "scripts")
-			_ = os.WriteFile(filepath.Join(scripts, "projects.registry"), []byte("registry\n"), 0o644)
-			_ = os.WriteFile(filepath.Join(scripts, "install-manifest.json"), []byte("{}\n"), 0o644)
-			_ = os.WriteFile(filepath.Join(scripts, ".env"), []byte("X=1\n"), 0o644)
-			_ = os.Symlink("cuse", filepath.Join(scripts, "cuse.self"))
+			legacyDir := filepath.Join(src, "legacy-install-dir")
+			_ = os.MkdirAll(legacyDir, 0o755)
+			_ = os.WriteFile(filepath.Join(legacyDir, "projects.registry"), []byte("registry\n"), 0o644)
+			_ = os.WriteFile(filepath.Join(legacyDir, "install-manifest.json"), []byte("{}\n"), 0o644)
+			_ = os.WriteFile(filepath.Join(legacyDir, ".env"), []byte("X=1\n"), 0o644)
+			_ = os.Symlink("cuse", filepath.Join(legacyDir, "cuse.self"))
 			_ = os.RemoveAll(filepath.Join(cursor, "ai-toolkit"))
-			if err := os.Symlink(scripts, filepath.Join(cursor, "ai-toolkit")); err != nil {
+			if err := os.Symlink(legacyDir, filepath.Join(cursor, "ai-toolkit")); err != nil {
 				return runProfile{}, err
 			}
 		}
@@ -183,12 +184,8 @@ func TestRun(t *testing.T) {
 		if err != nil {
 			return runProfile{}, err
 		}
-		builtLine := "Built binaries from local source"
-		if in.Mode == "link" {
-			builtLine = "Linked binaries from"
-		}
-		if !strings.Contains(outBuf.String(), builtLine) {
-			return runProfile{}, fmt.Errorf("run output missing %q in configured writer:\n%s", builtLine, outBuf.String())
+		if !strings.Contains(outBuf.String(), "Built binaries from local source") {
+			return runProfile{}, fmt.Errorf("run output missing build line in configured writer:\n%s", outBuf.String())
 		}
 
 		sum, err := layoutSummary()
@@ -210,17 +207,32 @@ func TestRun(t *testing.T) {
 			}
 			return runProfile{Kind: "LEGACY", StdoutLeak: leak}, nil
 		}
+		bin := binTarget()
+		for _, shim := range legacyShims {
+			if !fileExists(filepath.Join(bin, shim.file)) {
+				return runProfile{}, fmt.Errorf("missing legacy shim %s", shim.file)
+			}
+		}
+		prBody, err := os.ReadFile(filepath.Join(bin, "pr_sum.sh"))
+		if err != nil || !strings.Contains(string(prBody), "exec toolkit pr") {
+			return runProfile{}, fmt.Errorf("pr_sum.sh missing forward: %v", err)
+		}
+		for _, line := range binaryLayoutLines {
+			if !strings.Contains(sum, line) {
+				return runProfile{}, fmt.Errorf("bin layout missing %q in:\n%s", line, sum)
+			}
+		}
 		if in.Mode == "link" {
-			for _, line := range linkLines {
+			for _, line := range linkAssetLines {
 				if !strings.Contains(sum, line) {
-					return runProfile{}, fmt.Errorf("link missing %q in:\n%s", line, sum)
+					return runProfile{}, fmt.Errorf("link assets missing %q in:\n%s", line, sum)
 				}
 			}
 			return runProfile{Kind: "LINK", StdoutLeak: leak}, nil
 		}
-		for _, line := range copyLines {
+		for _, line := range copyAssetLines {
 			if !strings.Contains(sum, line) {
-				return runProfile{}, fmt.Errorf("copy missing %q in:\n%s", line, sum)
+				return runProfile{}, fmt.Errorf("copy assets missing %q in:\n%s", line, sum)
 			}
 		}
 		return runProfile{Kind: "COPY", StdoutLeak: leak}, nil
@@ -308,6 +320,111 @@ func TestUninstall(t *testing.T) {
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
 
+func TestInstallLegacyShims(t *testing.T) {
+	type input struct {
+		Now         time.Time
+		RunPRHelp   bool
+		BrokenLink  bool
+		StaleScripts bool
+	}
+	type expected struct {
+		ShimCount int
+		PRHelpOK  bool
+	}
+
+	fn := func(in input) (expected, error) {
+		home, restore, err := prepHome()
+		if err != nil {
+			return expected{}, err
+		}
+		defer restore()
+
+		bin := filepath.Join(home, ".cursor", "ai-toolkit")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			return expected{}, err
+		}
+		_ = os.WriteFile(filepath.Join(bin, "catalog.json"), []byte("{}\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(bin, ".env"), []byte("X=1\n"), 0o644)
+		if in.BrokenLink {
+			for _, shim := range legacyShims {
+				if err := os.Symlink(filepath.Join(bin, "missing", shim.file), filepath.Join(bin, shim.file)); err != nil {
+					return expected{}, err
+				}
+			}
+		}
+		if in.StaleScripts {
+			for _, name := range staleBinInstallFiles {
+				_ = os.WriteFile(filepath.Join(bin, name), []byte("# stale\n"), 0o644)
+			}
+		}
+		if err := installLegacyShims(bin, in.Now, io.Discard); err != nil {
+			return expected{}, err
+		}
+		count := 0
+		for _, shim := range legacyShims {
+			if fileExists(filepath.Join(bin, shim.file)) {
+				count++
+			}
+		}
+		if !fileExists(filepath.Join(bin, "catalog.json")) || !fileExists(filepath.Join(bin, ".env")) {
+			return expected{}, fmt.Errorf("preserved files missing")
+		}
+		if in.StaleScripts {
+			for _, name := range staleBinInstallFiles {
+				if exists(filepath.Join(bin, name)) {
+					return expected{}, fmt.Errorf("stale file still present: %s", name)
+				}
+			}
+		}
+		out := expected{ShimCount: count}
+		if !in.RunPRHelp {
+			return out, nil
+		}
+		toolkitStub := filepath.Join(bin, "toolkit")
+		if err := writeStubBinary(toolkitStub, "test-ver"); err != nil {
+			return expected{}, err
+		}
+		cmd := exec.Command(filepath.Join(bin, "pr_sum.sh"), "-help")
+		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		stderr, err := cmd.CombinedOutput()
+		if err != nil {
+			return expected{}, fmt.Errorf("pr_sum.sh: %w\n%s", err, stderr)
+		}
+		if !strings.Contains(string(stderr), "Deprecated") || !strings.Contains(string(stderr), "toolkit pr") {
+			return expected{}, fmt.Errorf("pr_sum stderr missing deprecation: %s", stderr)
+		}
+		out.PRHelpOK = true
+		return out, nil
+	}
+
+	before := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	atCutoff := legacyShimCutoff
+
+	cases := trial.Cases[input, expected]{
+		"before cutoff writes shims": {
+			Input:    input{Now: before},
+			Expected: expected{ShimCount: len(legacyShims)},
+		},
+		"at cutoff removes shims": {
+			Input:    input{Now: atCutoff},
+			Expected: expected{ShimCount: 0},
+		},
+		"pr_sum forwards to toolkit": {
+			Input:    input{Now: before, RunPRHelp: true},
+			Expected: expected{ShimCount: len(legacyShims), PRHelpOK: true},
+		},
+		"replaces broken shim symlinks": {
+			Input:    input{Now: before, BrokenLink: true},
+			Expected: expected{ShimCount: len(legacyShims)},
+		},
+		"removes stale install helper scripts": {
+			Input:    input{Now: before, StaleScripts: true},
+			Expected: expected{ShimCount: len(legacyShims)},
+		},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
+}
+
 func TestReleaseAssetName(t *testing.T) {
 	fn := func(in struct{ bin, tag, plat string }) (string, error) {
 		return releaseAssetName(in.bin, in.tag, in.plat), nil
@@ -365,7 +482,7 @@ func installTemplate() (string, error) {
 }
 
 func populateFixtureTree(root string) error {
-	for _, d := range []string{"commands", "skills", "agents", "rules", "scripts", "cmd/cuse", "cmd/db-query", "cmd/toolkit"} {
+	for _, d := range []string{"commands", "skills", "agents", "rules", "cmd/cuse", "cmd/db-query", "cmd/toolkit"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			return err
 		}
@@ -374,22 +491,13 @@ func populateFixtureTree(root string) error {
 	_ = os.WriteFile(filepath.Join(root, "skills", "s.md"), []byte("s\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "agents", "a.md"), []byte("a\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "rules", "agent-behavior.mdc"), []byte("rule\n"), 0o644)
-	if err := writeStubBinary(filepath.Join(root, "scripts", "cuse"), "fixture-ver"); err != nil {
-		return err
-	}
-	if err := writeStubBinary(filepath.Join(root, "scripts", "db-query"), "fixture-ver"); err != nil {
-		return err
-	}
-	if err := writeStubBinary(filepath.Join(root, "scripts", "toolkit"), "fixture-ver"); err != nil {
-		return err
-	}
 	_ = os.WriteFile(filepath.Join(root, "cmd/toolkit/main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
 	return os.WriteFile(filepath.Join(root, "Makefile"), []byte(`
 .PHONY: cuse db-query toolkit
 cuse db-query toolkit:
-	@mkdir -p scripts
-	@printf '#!/bin/sh\nif [ "$$1" = "-version" ]; then echo %s; exit 0; fi\n' "$(VERSION)" > scripts/$@
-	@chmod +x scripts/$@
+	@mkdir -p $(GOBIN)
+	@printf '#!/bin/sh\nif [ "$$1" = "-version" ]; then echo %s; exit 0; fi\n' "$(VERSION)" > $(GOBIN)/$@
+	@chmod +x $(GOBIN)/$@
 `), 0o644)
 }
 
@@ -440,7 +548,7 @@ func copyFixtureRepo(home, name string) (string, error) {
 }
 
 func writeStubBinary(path, version string) error {
-	content := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then echo %s; exit 0; fi\n", version)
+	content := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then echo %s; exit 0; fi\nexit 0\n", version)
 	return os.WriteFile(path, []byte(content), 0o755)
 }
 
@@ -464,14 +572,6 @@ func fabricateInstalledLayout(home, src, mode string, seed Snapshot) (Snapshot, 
 	}
 	if seed.Mode != "" {
 		mode = seed.Mode
-	}
-	for _, name := range managedBinaries {
-		if err := writeGitDescribeStub(filepath.Join(src, binSourceDir, name), src); err != nil {
-			return Snapshot{}, err
-		}
-	}
-	if err := gitCommitAll(src, "test: versioned stubs"); err != nil {
-		return Snapshot{}, err
 	}
 	commit, version, err = sourceIdentity(src, "local", remote.Release{})
 	if err != nil {
@@ -530,17 +630,14 @@ func fabricateInstalledLayout(home, src, mode string, seed Snapshot) (Snapshot, 
 	}
 	for _, name := range managedBinaries {
 		dest := filepath.Join(binTarget(), name)
-		srcBin := filepath.Join(src, binSourceDir, name)
 		_ = os.RemoveAll(dest)
-		if mode == "link" {
-			if err := safeSymlink(srcBin, dest, os.Stderr); err != nil {
-				return Snapshot{}, err
-			}
-		} else if err := copyFile(srcBin, dest); err != nil {
+		if err := writeGitDescribeStub(dest, src); err != nil {
 			return Snapshot{}, err
-		} else {
-			_ = os.Chmod(dest, 0o755)
 		}
+	}
+
+	if err := installLegacyShims(binTarget(), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), io.Discard); err != nil {
+		return Snapshot{}, err
 	}
 
 	st := catalog.State{

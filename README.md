@@ -11,7 +11,6 @@ Organize tools for consumption via the install/uninstall scripts (Cursor integra
   commands/                 # Reusable command definitions or snippets
   skills/                   # Agent skill descriptions (e.g. SKILL.md-style)
   agents/                   # Agent definitions consumed by Cursor
-  scripts/                  # Shell helpers (installed to ~/.cursor/ai-toolkit)
   docs/                     # Platform notes (e.g. Cursor setup and behavior)
 ```
 
@@ -36,7 +35,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/mai
 
 **Auto-update:** `catalog.json` includes `"auto_update"` (default `true`). When enabled, most `toolkit` commands (after a six-hour cooldown) run the same check as `toolkit update` in a goroutine and wait for it to finish before exiting. Local clone installs skip updates while the repo has uncommitted changes or is not on the default branch; fix that in your clone and run `toolkit update`. Set `"auto_update": false` to disable, or `AI_TOOLKIT_NO_AUTO_UPDATE=1` for one process.
 
-**Contributors (local clone):** `go -C cmd/toolkit run . update --yes` or `make toolkit && toolkit update --yes`. Link mode is the default when `catalog.json` mode is empty and you install from a clone; `make cuse` / `make db-query` update symlinks on `PATH`. Online installs use copy mode and download release binaries.
+**Contributors (local clone):** `go -C cmd/toolkit run . update --yes` or `make toolkit && toolkit update --yes`. `make cuse`, `make db-query`, and `make toolkit` write binaries to `~/.cursor/ai-toolkit` by default (override with `GOBIN=...`). Link mode is the default when `catalog.json` mode is empty and you install from a clone. Online installs use copy mode and download release binaries. Until 2027-07-01, install also writes deprecated `*_sum.sh` shims there that forward to `toolkit` subcommands.
 
 Helpers: `toolkit review`, `toolkit pr`, `toolkit release`, `toolkit branch`, and `toolkit rules`. GitHub metadata uses a token (`GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth login`); `gh` is optional except for `gh pr create` / `gh release create` in command docs. Legacy `projects.registry` (and `install-manifest.json`) is migrated to `catalog.json` once, in Go, on the first `toolkit update` — no repo checkout or jq needed.
 
@@ -188,14 +187,14 @@ Use `— | None` for read-only turns with no matching project rules; `— | No R
 ### Troubleshooting
 
 - `Operation not permitted` **or symlink errors:** Run with `--copy`, or enable symlink support (e.g. Windows Developer Mode).
-- **Missing directories / download errors:** The remote tarball must contain `commands`, `skills`, `agents`, and `scripts`; a sparse upstream repo will fail validation until those folders exist.
+- **Missing directories / download errors:** The remote tarball must contain `commands`, `skills`, `agents`, and `rules`; a sparse upstream repo will fail validation until those folders exist.
 - **`toolkit pr` / `toolkit branch` metadata skipped:** Set `GH_PAT`, `GH_TOKEN`, or `GITHUB_TOKEN`, or run `gh auth login` so toolkit can read the stored token.
 
 
 
 ## Using assets with Cursor
 
-- **User-level install:** After `install.sh`, commands, skills, and agents live under `~/.cursor/{commands,skills,agents}/ai-toolkit`, with scripts and `rules-source/` at `~/.cursor/ai-toolkit`.
+- **User-level install:** After `install.sh`, commands, skills, and agents live under `~/.cursor/{commands,skills,agents}/ai-toolkit`, with `toolkit`, `cuse`, `db-query`, `rules-source/`, and (until 2027-07-01) legacy `*_sum.sh` shims at `~/.cursor/ai-toolkit`.
 - **Project rules:** Run `toolkit rules install` or the `install_rules` command to install filtered rules into `<project>/.cursor/rules/ai-toolkit/`. Projects are registered automatically for sync on the next `toolkit update` run.
 - **Go rules:** `go-standards.mdc`, `go-testing.mdc`, and companion `go-project-structure.md` — installed when Go is detected or `--filter go` is used.
 - **Bruno rules:** `bruno.mdc` — installed when a Bruno collection is detected (`bruno/`, `bruno.json`, or `collection.bru`) or `--filter bruno` is used.

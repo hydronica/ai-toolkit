@@ -4,8 +4,8 @@
 #
 #   sh -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/main/install.sh)"
 #
-# Contributors with a clone: prefer `go -C cmd/toolkit run . update --yes` or
-#   go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest
+# Contributors with a clone: `make toolkit` (builds to ~/.cursor/ai-toolkit), or
+#   go -C cmd/toolkit run . update --yes
 # then `toolkit update --yes` (installs or refreshes Cursor assets).
 
 set -euo pipefail
@@ -111,13 +111,6 @@ resolve_toolkit() {
   if [[ -x "${BIN_TARGET}/toolkit.exe" ]]; then
     printf '%s' "${BIN_TARGET}/toolkit.exe"
     return 0
-  fi
-  if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-    if [[ -x "${script_dir}/scripts/toolkit" ]]; then
-      printf '%s' "${script_dir}/scripts/toolkit"
-      return 0
-    fi
   fi
   download_toolkit_binary
 }

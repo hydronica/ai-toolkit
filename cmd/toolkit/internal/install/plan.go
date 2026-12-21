@@ -9,15 +9,36 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/remote"
 )
 
 const (
-	repoName     = "ai-toolkit"
-	binSourceDir = "scripts"
-	rulesDir     = "rules"
+	repoName = "ai-toolkit"
+	rulesDir = "rules"
 )
+
+// legacyShimCutoff is when generated *_sum.sh stubs stop being installed.
+var legacyShimCutoff = time.Date(2027, time.July, 1, 0, 0, 0, 0, time.UTC)
+
+type legacyShim struct {
+	file    string
+	command string
+}
+
+var legacyShims = []legacyShim{
+	{file: "pr_sum.sh", command: "pr"},
+	{file: "review_sum.sh", command: "review"},
+	{file: "release_sum.sh", command: "release"},
+	{file: "branch_sum.sh", command: "branch"},
+}
+
+// Copied into ~/.cursor/ai-toolkit under old install_bin; migration lives in toolkit now.
+var staleBinInstallFiles = []string{
+	"migrate-to-catalog.sh",
+	"test_install_layout.sh",
+}
 
 var (
 	resourceTypes    = []string{"commands", "skills", "agents"}
@@ -139,10 +160,8 @@ func validateSourceRoot(root string) error {
 			return fmt.Errorf("source missing directory: %s", r)
 		}
 	}
-	for _, d := range []string{binSourceDir, rulesDir} {
-		if st, err := os.Stat(filepath.Join(root, d)); err != nil || !st.IsDir() {
-			return fmt.Errorf("source missing directory: %s", d)
-		}
+	if st, err := os.Stat(filepath.Join(root, rulesDir)); err != nil || !st.IsDir() {
+		return fmt.Errorf("source missing directory: %s", rulesDir)
 	}
 	return nil
 }
@@ -298,7 +317,7 @@ func MakePlan(prior Snapshot, gh remote.GitHubRemote, forceLocal bool) (Plan, er
 	case prior.Commit != commit || prior.Mode != mode || prior.Source != sourceKind ||
 		(mode == "copy" && prior.Version != version):
 		p.AssetsAction = "install"
-	case assetsNeedRepair(sourceRoot, mode):
+	case assetsNeedRepair(sourceRoot, mode, time.Now()):
 		if sourceRoot == "" {
 			p.AssetsAction = "install"
 		} else {
@@ -337,12 +356,6 @@ func binariesNeedUpdate(kind, root, mode string, prior Snapshot, rel remote.Rele
 			if !isExecutable(path) {
 				return true
 			}
-			if mode == "link" {
-				src := filepath.Join(root, binSourceDir, name)
-				if !linkTargetMatches(path, src) {
-					return true
-				}
-			}
 			if !versionsMatch(binaryInstalledVersion(target, name), expected) {
 				return true
 			}
@@ -366,7 +379,7 @@ func binariesNeedUpdate(kind, root, mode string, prior Snapshot, rel remote.Rele
 	return false
 }
 
-func assetsNeedRepair(sourceRoot, mode string) bool {
+func assetsNeedRepair(sourceRoot, mode string, now time.Time) bool {
 	if isSymlink(binTarget()) {
 		return true
 	}
@@ -387,44 +400,23 @@ func assetsNeedRepair(sourceRoot, mode string) bool {
 	} else if !copyTargetPresent(rulesTarget()) {
 		return true
 	}
-	if mode == "link" && sourceRoot != "" {
-		for _, name := range managedBinaries {
-			dest := filepath.Join(binTarget(), name)
-			src := filepath.Join(sourceRoot, binSourceDir, name)
-			if !linkTargetMatches(dest, src) {
-				return true
-			}
-		}
-	}
-	if sourceRoot != "" {
-		entries, err := os.ReadDir(filepath.Join(sourceRoot, binSourceDir))
-		if err != nil {
+	return legacyShimsNeedRepair(now)
+}
+
+func legacyShimsNeedRepair(now time.Time) bool {
+	bin := binTarget()
+	beforeCutoff := now.Before(legacyShimCutoff)
+	for _, shim := range legacyShims {
+		path := filepath.Join(bin, shim.file)
+		present := fileExists(path)
+		if beforeCutoff && !present {
 			return true
 		}
-		for _, e := range entries {
-			entry := filepath.Join(sourceRoot, binSourceDir, e.Name())
-			if managedScriptEntryNeedsRepair(mode, entry) {
-				return true
-			}
+		if !beforeCutoff && present {
+			return true
 		}
 	}
 	return false
-}
-
-func managedScriptEntryNeedsRepair(mode, entry string) bool {
-	base := filepath.Base(entry)
-	switch base {
-	case "cuse", "db-query", "toolkit":
-		return false
-	}
-	if base == ".env" && fileExists(filepath.Join(binTarget(), ".env")) {
-		return false
-	}
-	dest := filepath.Join(binTarget(), base)
-	if mode == "link" {
-		return !linkTargetMatches(dest, entry)
-	}
-	return !copyTargetPresent(dest)
 }
 
 // FormatPlan prints the update plan text (toolkit update --dry-run).
@@ -482,11 +474,7 @@ func FormatPlan(p Plan) string {
 		fmt.Fprintf(&b, "  Binaries:   skip (cuse %s, db-query %s)\n", cuseVer, dbVer)
 	case "install":
 		if p.SourceKind == "local" && commandExists("go") && fileExists(filepath.Join(p.SourceRoot, "Makefile")) {
-			if p.Mode == "link" {
-				b.WriteString("  Binaries:   link from local source (make cuse updates in place)\n")
-			} else {
-				b.WriteString("  Binaries:   build from local source\n")
-			}
+			b.WriteString("  Binaries:   build from local source into ~/.cursor/ai-toolkit\n")
 		} else {
 			b.WriteString("  Binaries:   download from GitHub releases\n")
 		}

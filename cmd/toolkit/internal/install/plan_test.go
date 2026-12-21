@@ -114,7 +114,7 @@ func TestMakePlan(t *testing.T) {
 		},
 		"repair missing binary": {
 			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "link", Source: "local"}, RepairBin: true},
-			Expected: expected{AssetsAction: "repair", BinariesAction: "install", SourceKind: "local"},
+			Expected: expected{AssetsAction: "skip", BinariesAction: "install", SourceKind: "local"},
 		},
 		"install when no prior": {
 			Input:    input{Mode: "link", Prior: Snapshot{}},

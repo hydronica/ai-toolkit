@@ -20,7 +20,7 @@ Download the latest release for your platform from the [Releases](https://github
 ### From source
 
 ```bash
-make build cuse    # from repo root; builds to scripts/cuse
+make build cuse    # from repo root; builds to ~/.cursor/ai-toolkit/cuse by default
 # or
 go install cmd/cuse  # installs to $GOPATH/bin
 ```
