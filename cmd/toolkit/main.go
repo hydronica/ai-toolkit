@@ -32,7 +32,8 @@ Usage:
 
 Commands:
   uninstall     Remove global toolkit install
-  update        Install or refresh global Cursor assets and binaries
+  install       Install or refresh global Cursor assets and binaries (alias for update)
+  update        Same as install
   attribution   Print CLI/IDE attribution status
   rules         Project rules (install|sync|list|purge|unregister)
   review        Local review summary
@@ -53,8 +54,10 @@ Usage:
 
 const updateHelp = `toolkit update — install or refresh global Cursor assets and binaries
 
+install is an alias for update (same flags and behavior).
+
 Usage:
-  toolkit update [--dry-run|-d] [--yes|-y] [--local]
+  toolkit update|install [--dry-run|-d] [--yes|-y] [--local]
 
 Prints an update plan. With no flags on a TTY, prompts before applying when the
 plan requires changes. --dry-run prints the plan only. --yes applies without a
@@ -157,7 +160,7 @@ func main() {
 // commandHasSubFlags lists commands whose flags must not be parsed by the root go-config FlagSet.
 func commandHasSubFlags(cmd string) bool {
 	switch cmd {
-	case "review", "pr", "release", "branch", "rules", "uninstall", "update":
+	case "review", "pr", "release", "branch", "rules", "uninstall", "update", "install":
 		return true
 	default:
 		return false
@@ -183,8 +186,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "uninstall":
 		return runUninstall(subArgv)
-	case "update":
-		return runUpdate(subArgv)
+	case "update", "install":
+		return runUpdate(args[0], subArgv)
 	case "attribution":
 		return runAttribution(subArgv)
 	case "rules":
@@ -204,7 +207,7 @@ func run(args []string) error {
 
 func skipAutoUpdate(args []string) bool {
 	switch args[0] {
-	case "uninstall", "update":
+	case "uninstall", "update", "install":
 		return true
 	case "rules":
 		if len(args) < 2 {
@@ -221,7 +224,7 @@ func skipAutoUpdate(args []string) bool {
 func beginAutoUpdate(cmd string) (func(), error) {
 	noop := func() {}
 	switch cmd {
-	case "uninstall", "update":
+	case "uninstall", "update", "install":
 		return noop, nil
 	}
 	toolkitDir := catalog.DefaultToolkitDir()
@@ -237,8 +240,8 @@ func beginAutoUpdate(cmd string) (func(), error) {
 	})
 }
 
-func runUpdate(rest []string) error {
-	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+func runUpdate(command string, rest []string) error {
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	var dryRun, yes, local bool
 	fs.BoolVar(&dryRun, "dry-run", false, "print plan without changes")

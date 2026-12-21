@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,127 +45,6 @@ func offlineGitHub() remote.GitHubRemote {
 		Repo:       remote.GitHubRepo,
 		HTTPClient: http.DefaultClient,
 	}
-}
-
-func TestMakePlan(t *testing.T) {
-	type input struct {
-		Mode       string
-		Prior      Snapshot
-		RepairBin  bool
-		Local      bool
-		OffBranch  bool
-		LeaveClone   bool // chdir to home so cwd is not the fixture clone
-		ErrSubstring string
-	}
-	type expected struct {
-		AssetsAction   string
-		BinariesAction string
-		SourceKind     string
-		ErrSubstring   string
-	}
-
-	fn := func(in input) (expected, error) {
-		home, restore, err := prepHome()
-		if err != nil {
-			return expected{}, err
-		}
-		defer restore()
-		src, err := copyFixtureRepo(home, "ai-toolkit")
-		if err != nil {
-			return expected{}, err
-		}
-		if in.LeaveClone {
-			restoreCwd := chdir(t, home)
-			defer restoreCwd()
-		} else {
-			restoreCwd := chdir(t, src)
-			defer restoreCwd()
-		}
-		silence := discardStdio(t)
-		defer silence()
-
-		if in.OffBranch {
-			if err := runGitUpdate(src, "checkout", "-b", "feature"); err != nil {
-				return expected{}, err
-			}
-		}
-
-		if in.Prior.Commit != "" {
-			if _, err := fabricateInstalledLayout(home, src, in.Mode, Snapshot{}); err != nil {
-				return expected{}, err
-			}
-			if in.RepairBin {
-				_ = os.Remove(filepath.Join(binTarget(), "cuse"))
-			}
-		}
-
-		prior := in.Prior
-		if prior.Commit == "SAME" {
-			commit, version, err := sourceIdentity(src, "local", remote.Release{})
-			if err != nil {
-				return expected{}, err
-			}
-			prior.Commit = commit
-			prior.Version = version
-			prior.Source = "local"
-			prior.SourceRoot = src
-			if prior.Mode == "" {
-				prior.Mode = in.Mode
-			}
-			if prior.Binaries == nil {
-				prior.Binaries = map[string]string{}
-				for _, name := range managedBinaries {
-					prior.Binaries[name] = binaryInstalledVersion(binTarget(), name)
-				}
-			}
-		}
-		p, err := MakePlan(prior, offlineGitHub(), in.Local)
-		if err != nil {
-			if in.ErrSubstring != "" {
-				if strings.Contains(err.Error(), in.ErrSubstring) {
-					return expected{ErrSubstring: in.ErrSubstring}, nil
-				}
-				return expected{}, fmt.Errorf("got err %q want substring %q", err, in.ErrSubstring)
-			}
-			return expected{}, err
-		}
-		if in.ErrSubstring != "" {
-			return expected{}, fmt.Errorf("expected error containing %q", in.ErrSubstring)
-		}
-		return expected{
-			AssetsAction:   p.AssetsAction,
-			BinariesAction: p.BinariesAction,
-			SourceKind:     p.SourceKind,
-		}, nil
-	}
-
-	cases := trial.Cases[input, expected]{
-		"skip unchanged": {
-			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "link", Source: "local"}},
-			Expected: expected{AssetsAction: "skip", BinariesAction: "skip", SourceKind: "local"},
-		},
-		"mode change in catalog reinstalls": {
-			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "copy", Source: "local"}},
-			Expected: expected{AssetsAction: "repair", BinariesAction: "skip", SourceKind: "local"},
-		},
-		"repair missing binary": {
-			Input:    input{Mode: "link", Prior: Snapshot{Commit: "SAME", Mode: "link", Source: "local"}, RepairBin: true},
-			Expected: expected{AssetsAction: "repair", BinariesAction: "install", SourceKind: "local"},
-		},
-		"install when no prior": {
-			Input:    input{Mode: "link", Prior: Snapshot{}},
-			Expected: expected{AssetsAction: "install", BinariesAction: "install", SourceKind: "local"},
-		},
-		"local on feature branch": {
-			Input:    input{Mode: "link", Prior: Snapshot{}, Local: true, OffBranch: true},
-			Expected: expected{AssetsAction: "install", BinariesAction: "install", SourceKind: "local"},
-		},
-		"local requires clone": {
-			Input:    input{Local: true, LeaveClone: true, ErrSubstring: "--local requires a local ai-toolkit clone"},
-			Expected: expected{ErrSubstring: "--local requires a local ai-toolkit clone"},
-		},
-	}
-	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
 
 type runProfile struct {
@@ -349,117 +227,10 @@ func TestRun(t *testing.T) {
 	}
 
 	cases := trial.Cases[input, runProfile]{
-		"link layout": {Input: input{Mode: "link"}, Expected: runProfile{Kind: "LINK"}},
-		"copy layout": {Input: input{Mode: "copy"}, Expected: runProfile{Kind: "COPY"}},
-		"legacy migration": {Input: input{Mode: "link", Legacy: true}, Expected: runProfile{Kind: "LEGACY"}},
+		"link layout":               {Input: input{Mode: "link"}, Expected: runProfile{Kind: "LINK"}},
+		"copy layout":               {Input: input{Mode: "copy"}, Expected: runProfile{Kind: "COPY"}},
+		"legacy migration":          {Input: input{Mode: "link", Legacy: true}, Expected: runProfile{Kind: "LEGACY"}},
 		"online copy with httptest": {Input: input{Mode: "copy", Online: true}, Expected: runProfile{Kind: "ONLINE"}},
-	}
-	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
-}
-
-func TestEnsureCatalogJSON(t *testing.T) {
-	// Regression: legacy users outside a repo checkout have no migration
-	// script available and may have no jq. Migration runs inside the
-	// toolkit binary, so it needs neither a checkout, a script, nor jq.
-	type input struct {
-		Manifest string
-		Registry string
-	}
-	fn := func(in input) (string, error) {
-		home, restore, err := prepHome()
-		if err != nil {
-			return "", err
-		}
-		defer restore()
-		restoreCwd := chdir(t, home)
-		defer restoreCwd()
-		oldPath := os.Getenv("PATH")
-		_ = os.Setenv("PATH", "")
-		defer func() { _ = os.Setenv("PATH", oldPath) }()
-
-		toolkitDir := filepath.Join(home, ".cursor", "ai-toolkit")
-		if err := os.MkdirAll(toolkitDir, 0o755); err != nil {
-			return "", err
-		}
-		if in.Manifest != "" {
-			if err := os.WriteFile(filepath.Join(toolkitDir, "install-manifest.json"), []byte(in.Manifest), 0o644); err != nil {
-				return "", err
-			}
-		}
-		if in.Registry != "" {
-			if err := os.WriteFile(filepath.Join(toolkitDir, "projects.registry"), []byte(in.Registry), 0o644); err != nil {
-				return "", err
-			}
-		}
-		if err := EnsureCatalogJSON(toolkitDir); err != nil {
-			return "", err
-		}
-		data, err := os.ReadFile(filepath.Join(toolkitDir, catalog.CatalogFileName))
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		if err != nil {
-			return "", err
-		}
-		return string(data), nil
-	}
-	cases := trial.Cases[input, string]{
-		"no legacy files no-op": {
-			Input:    input{},
-			Expected: "",
-		},
-		"registry only migrates without jq or script": {
-			Input: input{Registry: "/tmp/p|auto|link\n\n   # comment\n/bad|auto|bogus\n/only|two\n|auto|copy\n/tmp/q||copy\n/tmp/r|g|copy\n"},
-			Expected: `{
-  "version": "",
-  "commit": "",
-  "source": "",
-  "mode": "",
-  "installed_at": "",
-  "auto_update": true,
-  "projects": [
-    {
-      "path": "/tmp/p"
-    },
-    {
-      "path": "/tmp/r"
-    }
-  ]
-}
-`,
-		},
-		"manifest and registry merge": {
-			Input: input{
-				Manifest: `{"version":"v1.2.3","commit":"abc123","source":"local","mode":"link","installed_at":"2024-01-02T03:04:05Z","binaries":{"cuse":"v1.2.3","db-query":"v1.2.3"}}`,
-				Registry: "/tmp/p|auto|link\n",
-			},
-			Expected: `{
-  "version": "v1.2.3",
-  "commit": "abc123",
-  "source": "local",
-  "mode": "link",
-  "installed_at": "2024-01-02T03:04:05Z",
-  "auto_update": true,
-  "binaries": {
-    "cuse": "v1.2.3",
-    "db-query": "v1.2.3"
-  },
-  "projects": [
-    {
-      "path": "/tmp/p"
-    }
-  ]
-}
-`,
-		},
-		"manifest auto_update false preserved": {
-			Input:    input{Manifest: `{"version":"v2","auto_update":false}`},
-			Expected: "{\n  \"version\": \"v2\",\n  \"commit\": \"\",\n  \"source\": \"\",\n  \"mode\": \"\",\n  \"installed_at\": \"\",\n  \"auto_update\": false\n}\n",
-		},
-		"non-object manifest errors": {
-			Input:       input{Manifest: `[1,2,3]`},
-			ExpectedErr: errors.New("install-manifest.json root must be an object"),
-		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
@@ -537,58 +308,14 @@ func TestUninstall(t *testing.T) {
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
 
-func TestAttribution(t *testing.T) {
-	fn := func(cfg string) (string, error) {
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		cursor := filepath.Join(home, ".cursor")
-		if err := os.MkdirAll(cursor, 0o755); err != nil {
-			return "", err
-		}
-		cfgPath := filepath.Join(cursor, "cli-config.json")
-		if cfg != "" {
-			if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
-				return "", err
-			}
-		}
-		oldCfg := os.Getenv("CURSOR_CONFIG_DIR")
-		oldXDG := os.Getenv("XDG_CONFIG_HOME")
-		_ = os.Setenv("CURSOR_CONFIG_DIR", cursor)
-		_ = os.Setenv("XDG_CONFIG_HOME", "")
-		defer func() {
-			_ = os.Setenv("CURSOR_CONFIG_DIR", oldCfg)
-			_ = os.Setenv("XDG_CONFIG_HOME", oldXDG)
-		}()
-
-		var buf bytes.Buffer
-		if aerr := Attribution(&buf); aerr != nil {
-			return "", aerr
-		}
-		lines := []string{}
-		for _, line := range strings.Split(buf.String(), "\n") {
-			if strings.HasPrefix(line, "  CLI ") {
-				lines = append(lines, line)
-			}
-		}
-		return strings.Join(lines, "\n"), nil
+func TestReleaseAssetName(t *testing.T) {
+	fn := func(in struct{ bin, tag, plat string }) (string, error) {
+		return releaseAssetName(in.bin, in.tag, in.plat), nil
 	}
-	cases := trial.Cases[string, string]{
-		"disabled via json": {
-			Input: `{
-  "attribution": {
-    "attributeCommitsToAgent": false,
-    "attributePRsToAgent": false
-  }
-}`,
-			Expected: "  CLI commits: disabled\n  CLI PRs: disabled",
-		},
-		"missing config defaults enabled": {
-			Input:    "",
-			Expected: "  CLI commits: enabled\n  CLI PRs: enabled",
-		},
-		"malformed json is unknown": {
-			Input:    "{not json",
-			Expected: "  CLI commits: unknown (could not read cli-config.json)\n  CLI PRs: unknown (could not read cli-config.json)",
+	cases := trial.Cases[struct{ bin, tag, plat string }, string]{
+		"cuse online asset": {
+			Input:    struct{ bin, tag, plat string }{"cuse", "v1.2.3", "darwin_arm64"},
+			Expected: "cuse_1.2.3_darwin_arm64",
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)

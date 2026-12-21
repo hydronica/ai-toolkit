@@ -2,6 +2,7 @@ package install
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -208,13 +209,13 @@ func TestUpdate(t *testing.T) {
 			return expected{}, err
 		}
 		st := catalog.State{
-			Version:    snap.Version,
-			Commit:     snap.Commit,
-			Source:     snap.Source,
-			Mode:       snap.Mode,
+			Version:     snap.Version,
+			Commit:      snap.Commit,
+			Source:      snap.Source,
+			Mode:        snap.Mode,
 			InstalledAt: snap.InstalledAt,
-			Binaries:   snap.Binaries,
-			SourceRoot: snap.SourceRoot,
+			Binaries:    snap.Binaries,
+			SourceRoot:  snap.SourceRoot,
 		}
 		if in.Stale {
 			st.Commit = "0000000000000000000000000000000000000000"
@@ -295,6 +296,113 @@ func TestUpdate(t *testing.T) {
 		"dry-run skips legacy catalog migration": {
 			Input:    input{DryRun: true, LegacyRegistry: true, Stale: true},
 			Expected: expected{Message: "dry-run", Plan: true},
+		},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
+}
+
+func TestEnsureCatalogJSON(t *testing.T) {
+	// Regression: legacy users outside a repo checkout have no migration
+	// script available and may have no jq. Migration runs inside the
+	// toolkit binary, so it needs neither a checkout, a script, nor jq.
+	type input struct {
+		Manifest string
+		Registry string
+	}
+	fn := func(in input) (string, error) {
+		home, restore, err := prepHome()
+		if err != nil {
+			return "", err
+		}
+		defer restore()
+		restoreCwd := chdir(t, home)
+		defer restoreCwd()
+		oldPath := os.Getenv("PATH")
+		_ = os.Setenv("PATH", "")
+		defer func() { _ = os.Setenv("PATH", oldPath) }()
+
+		toolkitDir := filepath.Join(home, ".cursor", "ai-toolkit")
+		if err := os.MkdirAll(toolkitDir, 0o755); err != nil {
+			return "", err
+		}
+		if in.Manifest != "" {
+			if err := os.WriteFile(filepath.Join(toolkitDir, "install-manifest.json"), []byte(in.Manifest), 0o644); err != nil {
+				return "", err
+			}
+		}
+		if in.Registry != "" {
+			if err := os.WriteFile(filepath.Join(toolkitDir, "projects.registry"), []byte(in.Registry), 0o644); err != nil {
+				return "", err
+			}
+		}
+		if err := EnsureCatalogJSON(toolkitDir); err != nil {
+			return "", err
+		}
+		data, err := os.ReadFile(filepath.Join(toolkitDir, catalog.CatalogFileName))
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+	}
+	cases := trial.Cases[input, string]{
+		"no legacy files no-op": {
+			Input:    input{},
+			Expected: "",
+		},
+		"registry only migrates without jq or script": {
+			Input: input{Registry: "/tmp/p|auto|link\n\n   # comment\n/bad|auto|bogus\n/only|two\n|auto|copy\n/tmp/q||copy\n/tmp/r|g|copy\n"},
+			Expected: `{
+  "version": "",
+  "commit": "",
+  "source": "",
+  "mode": "",
+  "installed_at": "",
+  "auto_update": true,
+  "projects": [
+    {
+      "path": "/tmp/p"
+    },
+    {
+      "path": "/tmp/r"
+    }
+  ]
+}
+`,
+		},
+		"manifest and registry merge": {
+			Input: input{
+				Manifest: `{"version":"v1.2.3","commit":"abc123","source":"local","mode":"link","installed_at":"2024-01-02T03:04:05Z","binaries":{"cuse":"v1.2.3","db-query":"v1.2.3"}}`,
+				Registry: "/tmp/p|auto|link\n",
+			},
+			Expected: `{
+  "version": "v1.2.3",
+  "commit": "abc123",
+  "source": "local",
+  "mode": "link",
+  "installed_at": "2024-01-02T03:04:05Z",
+  "auto_update": true,
+  "binaries": {
+    "cuse": "v1.2.3",
+    "db-query": "v1.2.3"
+  },
+  "projects": [
+    {
+      "path": "/tmp/p"
+    }
+  ]
+}
+`,
+		},
+		"manifest auto_update false preserved": {
+			Input:    input{Manifest: `{"version":"v2","auto_update":false}`},
+			Expected: "{\n  \"version\": \"v2\",\n  \"commit\": \"\",\n  \"source\": \"\",\n  \"mode\": \"\",\n  \"installed_at\": \"\",\n  \"auto_update\": false\n}\n",
+		},
+		"non-object manifest errors": {
+			Input:       input{Manifest: `[1,2,3]`},
+			ExpectedErr: errors.New("install-manifest.json root must be an object"),
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
