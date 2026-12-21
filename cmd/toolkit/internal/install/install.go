@@ -71,6 +71,7 @@ func Run(p Plan, opts RunOpts) (Snapshot, error) {
 	}
 
 	if p.BinariesAction == "install" {
+		removeStaleBinInstallFiles(binTarget())
 		root := sourceRoot
 		if root == "" && p.SourceKind == "online" {
 			root = binTarget()
@@ -208,6 +209,12 @@ func swapInstallTarget(target string, install func(dest string) error) error {
 	return nil
 }
 
+func removeStaleBinInstallFiles(binDir string) {
+	for _, name := range staleBinInstallFiles {
+		_ = os.Remove(filepath.Join(binDir, name))
+	}
+}
+
 func installLegacyShims(binDir string, now time.Time, out io.Writer) error {
 	if out == nil {
 		out = os.Stdout
@@ -218,9 +225,7 @@ func installLegacyShims(binDir string, now time.Time, out io.Writer) error {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir bin target: %w", err)
 	}
-	for _, name := range staleBinInstallFiles {
-		_ = os.Remove(filepath.Join(binDir, name))
-	}
+	removeStaleBinInstallFiles(binDir)
 	cutoffDate := legacyShimCutoff.Format("2006-01-02")
 	if !now.Before(legacyShimCutoff) {
 		for _, shim := range legacyShims {
@@ -294,7 +299,7 @@ func repairManagedBinaries(sourceRoot string, out, errW io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver, "GOBIN="+binTarget())
+	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver, "AI_TOOLKIT_BIN="+binTarget())
 	cmd.Stdout = out
 	cmd.Stderr = errW
 	if err := cmd.Run(); err != nil {
@@ -418,7 +423,7 @@ func installManagedBinaries(sourceRoot string, out, errW io.Writer) error {
 		return err
 	}
 	destBin := binTarget()
-	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver, "GOBIN="+destBin)
+	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver, "AI_TOOLKIT_BIN="+destBin)
 	cmd.Stdout = out
 	cmd.Stderr = errW
 	if err := cmd.Run(); err != nil {

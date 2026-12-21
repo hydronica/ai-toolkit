@@ -322,10 +322,11 @@ func TestUninstall(t *testing.T) {
 
 func TestInstallLegacyShims(t *testing.T) {
 	type input struct {
-		Now         time.Time
-		RunPRHelp   bool
-		BrokenLink  bool
-		StaleScripts bool
+		Now              time.Time
+		RunPRHelp        bool
+		BrokenLink       bool
+		StaleScripts     bool
+		StaleScriptLinks bool
 	}
 	type expected struct {
 		ShimCount int
@@ -357,6 +358,13 @@ func TestInstallLegacyShims(t *testing.T) {
 				_ = os.WriteFile(filepath.Join(bin, name), []byte("# stale\n"), 0o644)
 			}
 		}
+		if in.StaleScriptLinks {
+			for _, name := range staleBinInstallFiles {
+				if err := os.Symlink(filepath.Join(bin, "missing-scripts", name), filepath.Join(bin, name)); err != nil {
+					return expected{}, err
+				}
+			}
+		}
 		if err := installLegacyShims(bin, in.Now, io.Discard); err != nil {
 			return expected{}, err
 		}
@@ -369,7 +377,7 @@ func TestInstallLegacyShims(t *testing.T) {
 		if !fileExists(filepath.Join(bin, "catalog.json")) || !fileExists(filepath.Join(bin, ".env")) {
 			return expected{}, fmt.Errorf("preserved files missing")
 		}
-		if in.StaleScripts {
+		if in.StaleScripts || in.StaleScriptLinks {
 			for _, name := range staleBinInstallFiles {
 				if exists(filepath.Join(bin, name)) {
 					return expected{}, fmt.Errorf("stale file still present: %s", name)
@@ -419,6 +427,10 @@ func TestInstallLegacyShims(t *testing.T) {
 		},
 		"removes stale install helper scripts": {
 			Input:    input{Now: before, StaleScripts: true},
+			Expected: expected{ShimCount: len(legacyShims)},
+		},
+		"removes stale install helper symlinks": {
+			Input:    input{Now: before, StaleScriptLinks: true},
 			Expected: expected{ShimCount: len(legacyShims)},
 		},
 	}
@@ -495,9 +507,9 @@ func populateFixtureTree(root string) error {
 	return os.WriteFile(filepath.Join(root, "Makefile"), []byte(`
 .PHONY: cuse db-query toolkit
 cuse db-query toolkit:
-	@mkdir -p $(GOBIN)
-	@printf '#!/bin/sh\nif [ "$$1" = "-version" ]; then echo %s; exit 0; fi\n' "$(VERSION)" > $(GOBIN)/$@
-	@chmod +x $(GOBIN)/$@
+	@mkdir -p $(AI_TOOLKIT_BIN)
+	@printf '#!/bin/sh\nif [ "$$1" = "-version" ]; then echo %s; exit 0; fi\n' "$(VERSION)" > $(AI_TOOLKIT_BIN)/$@
+	@chmod +x $(AI_TOOLKIT_BIN)/$@
 `), 0o644)
 }
 

@@ -176,6 +176,7 @@ func TestUpdate(t *testing.T) {
 		Local          bool
 		OffBranch      bool
 		LegacyRegistry bool
+		StaleHelpers   bool
 	}
 	type expected struct {
 		Message string
@@ -229,6 +230,12 @@ func TestUpdate(t *testing.T) {
 		} else if err := catalog.SaveState(toolkitDir, st); err != nil {
 			return expected{}, err
 		}
+		if in.StaleHelpers {
+			bin := filepath.Join(home, ".cursor", "ai-toolkit")
+			for _, name := range staleBinInstallFiles {
+				_ = os.Symlink(filepath.Join(bin, "old-scripts", name), filepath.Join(bin, name))
+			}
+		}
 		if in.Dirty {
 			_ = os.WriteFile(filepath.Join(src, "dirty.txt"), []byte("x"), 0o644)
 			st.Source = "local"
@@ -276,6 +283,14 @@ func TestUpdate(t *testing.T) {
 		"dirty local blocks apply": {
 			Input:    input{Dirty: true, Apply: true, Stale: true},
 			Expected: expected{Message: "skipped", Plan: false},
+		},
+		"dirty clone allowed with --local": {
+			Input:    input{Dirty: true, Apply: true, Stale: true, Local: true},
+			Expected: expected{Message: "updated", Plan: false},
+		},
+		"local removes stale helpers with --local apply": {
+			Input:    input{Apply: true, UpToDate: true, Local: true, StaleHelpers: true},
+			Expected: expected{Message: "updated", Plan: false},
 		},
 		"prompt declined": {
 			Input:    input{Stale: true, PromptNo: true},

@@ -400,7 +400,19 @@ func assetsNeedRepair(sourceRoot, mode string, now time.Time) bool {
 	} else if !copyTargetPresent(rulesTarget()) {
 		return true
 	}
+	if staleBinInstallFilesPresent(binTarget()) {
+		return true
+	}
 	return legacyShimsNeedRepair(now)
+}
+
+func staleBinInstallFilesPresent(binDir string) bool {
+	for _, name := range staleBinInstallFiles {
+		if exists(filepath.Join(binDir, name)) {
+			return true
+		}
+	}
+	return false
 }
 
 func legacyShimsNeedRepair(now time.Time) bool {

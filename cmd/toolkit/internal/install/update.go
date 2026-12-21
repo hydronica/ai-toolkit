@@ -214,7 +214,10 @@ func repoAllowsUpdate(st RepoStatus, local bool) bool {
 	if st.Kind == RepoOK {
 		return true
 	}
-	return local && st.Kind == RepoWrongBranch
+	if st.Kind == RepoMissing {
+		return false
+	}
+	return local
 }
 
 func localRepoGate(state catalog.State, plan Plan, toolkitDir string, local bool) (root string, st RepoStatus) {
@@ -386,7 +389,27 @@ func Update(opts UpdateOpts) (UpdateResult, error) {
 		return UpdateResult{Message: "dry-run"}, nil
 	}
 
+	localRoot, repoSt := localRepoGate(state, plan, toolkitDir, opts.Local)
+	if localRoot != "" && !repoAllowsUpdate(repoSt, opts.Local) {
+		writeCleanupPrompt(errW, repoSt, localRoot)
+		_ = stampLastCheck(toolkitDir)
+		return UpdateResult{Message: "skipped"}, nil
+	}
+
 	if !plan.NeedsWork() {
+		if opts.Local && opts.Apply {
+			bin := binTarget()
+			if staleBinInstallFilesPresent(bin) || legacyShimsNeedRepair(time.Now()) {
+				if err := installLegacyShims(bin, time.Now(), out); err != nil {
+					return UpdateResult{}, err
+				}
+				fmt.Fprintln(out, "Refreshed legacy scripts in ~/.cursor/ai-toolkit.")
+				if err := stampLastCheck(toolkitDir); err != nil {
+					return UpdateResult{}, err
+				}
+				return UpdateResult{Applied: true, Message: "refreshed"}, nil
+			}
+		}
 		if state.Commit != "" {
 			fmt.Fprintln(out, "ai-toolkit is up to date.")
 		}
@@ -394,13 +417,6 @@ func Update(opts UpdateOpts) (UpdateResult, error) {
 			return UpdateResult{}, err
 		}
 		return UpdateResult{Message: "up to date"}, nil
-	}
-
-	localRoot, repoSt := localRepoGate(state, plan, toolkitDir, opts.Local)
-	if localRoot != "" && !repoAllowsUpdate(repoSt, opts.Local) {
-		writeCleanupPrompt(errW, repoSt, localRoot)
-		_ = stampLastCheck(toolkitDir)
-		return UpdateResult{Message: "skipped"}, nil
 	}
 
 	apply := opts.Apply

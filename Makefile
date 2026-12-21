@@ -10,28 +10,28 @@ VERSION ?= $(shell \
 	           | awk '{print $$1}' | cut -c1-12); \
 	  printf '%s-dirty@%s' "$$base" "$$hash"; \
 	fi)
-# Default install location; override with make GOBIN=/path for CI or tests.
-GOBIN ?= $(HOME)/.cursor/ai-toolkit
+# Install directory for built binaries (not Go's GOBIN env var for go install).
+# Override: make toolkit AI_TOOLKIT_BIN=/path
+AI_TOOLKIT_BIN ?= $(HOME)/.cursor/ai-toolkit
 
 .PHONY: build clean test test-coverage cuse db-query toolkit
 
 build: cuse db-query toolkit
 
 cuse:
-	@mkdir -p $(GOBIN)
-	go -C cmd/cuse build -ldflags "-X main.version=$(VERSION)" -o $(GOBIN)/cuse .
+	@mkdir -p $(AI_TOOLKIT_BIN)
+	go -C cmd/cuse build -ldflags "-X main.version=$(VERSION)" -o $(AI_TOOLKIT_BIN)/cuse .
 
 db-query:
-	@mkdir -p $(GOBIN)
-	go -C cmd/db-query build -ldflags "-X main.version=$(VERSION)" -o $(GOBIN)/db-query .
+	@mkdir -p $(AI_TOOLKIT_BIN)
+	go -C cmd/db-query build -ldflags "-X main.version=$(VERSION)" -o $(AI_TOOLKIT_BIN)/db-query .
 
 toolkit:
-	@mkdir -p $(GOBIN)
-	go -C cmd/toolkit build -ldflags "-X main.version=$(VERSION)" -o $(GOBIN)/toolkit .
+	@mkdir -p $(AI_TOOLKIT_BIN)
+	go -C cmd/toolkit build -ldflags "-X main.version=$(VERSION)" -o $(AI_TOOLKIT_BIN)/toolkit .
 
-# With the default GOBIN, clean removes binaries from ~/.cursor/ai-toolkit.
 clean:
-	rm -f $(GOBIN)/cuse $(GOBIN)/db-query $(GOBIN)/toolkit
+	rm -f $(AI_TOOLKIT_BIN)/cuse $(AI_TOOLKIT_BIN)/db-query $(AI_TOOLKIT_BIN)/toolkit
 
 test:
 	go -C cmd/cuse test -cover ./...

@@ -64,8 +64,9 @@ plan requires changes. --dry-run prints the plan only. --yes applies without a
 prompt (used by install.sh and background auto-update).
 
 --local installs from the current ai-toolkit clone HEAD on any branch (no git
-pull, no GitHub release fetch). Use it to test a feature branch without merging
-to main. One-shot only; auto-update never uses --local.
+pull, no GitHub release fetch). Uncommitted changes in the clone are allowed.
+Use it to test a feature branch without merging to main. One-shot only;
+auto-update never uses --local.
 
 Mode and install snapshot come from ~/.cursor/ai-toolkit/catalog.json. Local
 clones default to link mode; online installs use copy. Edit catalog.json "mode"
