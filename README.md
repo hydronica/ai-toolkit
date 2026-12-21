@@ -38,7 +38,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/mai
 
 **Contributors (local clone):** `go -C cmd/toolkit run . update --yes` or `make toolkit && toolkit update --yes`. Link mode is the default when `catalog.json` mode is empty and you install from a clone; `make cuse` / `make db-query` update symlinks on `PATH`. Online installs use copy mode and download release binaries.
 
-Helpers: `toolkit review`, `toolkit pr`, `toolkit release`, `toolkit branch`, and `toolkit rules`. GitHub metadata uses a token (`GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth login`); `gh` is optional except for `gh pr create` / `gh release create` in command docs. Legacy `projects.registry` is migrated to `catalog.json` once via `migrate-to-catalog.sh` when [jq](https://jqlang.org/) is available.
+Helpers: `toolkit review`, `toolkit pr`, `toolkit release`, `toolkit branch`, and `toolkit rules`. GitHub metadata uses a token (`GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth login`); `gh` is optional except for `gh pr create` / `gh release create` in command docs. Legacy `projects.registry` (and `install-manifest.json`) is migrated to `catalog.json` once, in Go, on the first `toolkit update` — no repo checkout or jq needed.
 
 ## Dependencies
 
@@ -46,7 +46,7 @@ What you need beyond a normal Cursor install. Optional pieces are called out in 
 
 | Area | Required | Optional |
 |------|----------|----------|
-| **Core install** (`install.sh` → `toolkit update --yes`) | Shell, `curl` | [Go](https://go.dev/) for local builds; [jq](https://jqlang.org/) only when migrating legacy `projects.registry` to `catalog.json` |
+| **Core install** (`install.sh` → `toolkit update --yes`) | Shell, `curl` | [Go](https://go.dev/) for local builds |
 | **Project rules** (`toolkit rules`) | `toolkit` on `PATH` | None |
 | **Capture HTML** (`@capture-html`) | [Chrome DevTools MCP](#chrome-devtools-mcp) with `--workspace=${userHome}/Downloads`; host `base64` to decode the stitched PNG | Node.js + Chrome; absolute `npx` path when using nvm (see [setup](#chrome-devtools-mcp)) |
 | **Draw.io diagrams** (`drawio.mdc`) | [Draw.io Integration](https://marketplace.visualstudio.com/items?itemName=hediet.vscode-drawio) (or Cursor equivalent) to edit committed `.drawio.svg` / `.drawio.png` | [draw.io MCP](#drawio-mcp) when the agent should draft or iterate diagrams in chat |

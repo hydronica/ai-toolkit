@@ -91,7 +91,7 @@ toolkit rules sync
 
 Re-running **`toolkit update`** updates `~/.cursor/ai-toolkit/rules-source/` and syncs all registered projects when assets change.
 
-**Registry** — `~/.cursor/ai-toolkit/catalog.json` (`projects` array). Legacy `projects.registry` is imported once when `catalog.json` is missing ([jq](https://jqlang.org/) required for that migration).
+**Registry** — `~/.cursor/ai-toolkit/catalog.json` (`projects` array). Legacy `projects.registry` is imported once, in Go, when `catalog.json` is missing.
 
 Or invoke the **`install_rules`** command in Agent chat ([`commands/install_rules.md`](../commands/install_rules.md)).
 

@@ -1,70 +1,86 @@
 package install
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/catalog"
 )
 
 // EnsureCatalogJSON creates catalog.json from legacy bash files when needed.
-// Runs scripts/migrate-to-catalog.sh when catalog.json is missing and
-// install-manifest.json or projects.registry exists under toolkitDir.
+// Migration runs before any new installation assets are downloaded, so it
+// must live in the binary: no repo checkout, helper script, or jq. Legacy
+// files are left unchanged. Registry rows are pipe-delimited
+// path|filter|mode; blank, comment, malformed, and bad-mode rows are skipped.
 func EnsureCatalogJSON(toolkitDir string) error {
 	catalogPath := filepath.Join(toolkitDir, catalog.CatalogFileName)
 	if fileExists(catalogPath) {
 		return nil
 	}
-	manifest := filepath.Join(toolkitDir, "install-manifest.json")
-	registry := filepath.Join(toolkitDir, "projects.registry")
-	if !fileExists(manifest) && !fileExists(registry) {
+	manifestPath := filepath.Join(toolkitDir, "install-manifest.json")
+	registryPath := filepath.Join(toolkitDir, "projects.registry")
+	hasManifest := fileExists(manifestPath)
+	hasRegistry := fileExists(registryPath)
+	if !hasManifest && !hasRegistry {
 		return nil
 	}
-	migrate, err := findMigrateToCatalogScript()
-	if err != nil {
-		return err
-	}
-	if !commandExists("jq") {
-		return fmt.Errorf("catalog.json missing and legacy install files need migration; install jq (https://jqlang.org/download/) then re-run toolkit update --yes")
-	}
-	if err := os.MkdirAll(toolkitDir, 0o755); err != nil {
-		return fmt.Errorf("mkdir toolkit dir: %w", err)
-	}
-	cmd := exec.Command(migrate, toolkitDir)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("migrate-to-catalog: %w", err)
-	}
-	if !fileExists(catalogPath) {
-		return fmt.Errorf("migrate-to-catalog did not create %s", catalogPath)
-	}
-	return nil
-}
 
-func findMigrateToCatalogScript() (string, error) {
-	cwd, err := os.Getwd()
-	if err == nil {
-		if root := resolveLocalSourceRoot(cwd); root != "" {
-			p := filepath.Join(root, "scripts", "migrate-to-catalog.sh")
-			if isExecutableScript(p) {
-				return p, nil
-			}
+	state := catalog.State{AutoUpdate: true}
+	if hasManifest {
+		data, err := os.ReadFile(manifestPath)
+		if err != nil {
+			return fmt.Errorf("read install-manifest.json: %w", err)
+		}
+		if trimmed := strings.TrimSpace(string(data)); trimmed == "" || trimmed[0] != '{' {
+			return fmt.Errorf("install-manifest.json root must be an object")
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return fmt.Errorf("parse install-manifest.json: %w", err)
+		}
+		if err := json.Unmarshal(data, &state); err != nil {
+			return fmt.Errorf("parse install-manifest.json: %w", err)
+		}
+		if _, ok := raw["auto_update"]; !ok {
+			state.AutoUpdate = true
 		}
 	}
-	installed := filepath.Join(binTarget(), "migrate-to-catalog.sh")
-	if isExecutableScript(installed) {
-		return installed, nil
+	if hasRegistry {
+		projects, err := parseLegacyRegistry(registryPath)
+		if err != nil {
+			return err
+		}
+		state.Projects = projects
 	}
-	return "", fmt.Errorf("catalog.json missing and migrate-to-catalog.sh not found (need jq and scripts/migrate-to-catalog.sh from the ai-toolkit repo)")
+	return catalog.SaveState(toolkitDir, state)
 }
 
-func isExecutableScript(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
-		return false
+func parseLegacyRegistry(path string) ([]catalog.Project, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read projects.registry: %w", err)
 	}
-	return info.Mode()&0o111 != 0
+	var projects []catalog.Project
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		fields := strings.Split(line, "|")
+		if len(fields) != 3 {
+			continue
+		}
+		path, filter, mode := fields[0], fields[1], fields[2]
+		if path == "" || filter == "" || mode == "" {
+			continue
+		}
+		if mode != "link" && mode != "copy" {
+			continue
+		}
+		projects = append(projects, catalog.Project{Path: path})
+	}
+	return projects, nil
 }

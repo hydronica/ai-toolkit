@@ -59,7 +59,7 @@ Each row below is a **`trial` case** (golden `Expected` on the resulting tree or
 - [x] Online copy-mode install downloads `cuse` / `db-query` when not built locally (I3). Unit tests cover the tarball path with a local `httptest` server; a real release download is a manual check.
 - [x] `toolkit attribution` / `Attribution` uses `encoding/json`, not `jq` (R4).
 - [x] `--use-go` / `AI_TOOLKIT_INSTALLER=go` dual-run path exists in `install.sh` (flagless toolkit).
-- [x] `install.sh` creates `catalog.json` when missing via `migrate-to-catalog.sh`.
+- [x] `install.sh` creates `catalog.json` when missing via the Go migration in `toolkit update`.
 
 ## Status
 

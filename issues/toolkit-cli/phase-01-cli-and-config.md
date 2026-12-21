@@ -16,8 +16,6 @@ Files in `package main` (extract to `internal/` later only if install/rules pack
 cmd/toolkit/
   catalog.go       # Manifest + State types, DefaultManifest, Load/SaveState
   catalog_test.go  # one Test… per exported symbol; trial rows for each case
-scripts/
-  migrate-to-catalog.sh  # one-shot: install-manifest + projects.registry → catalog.json
 ```
 
 Do **not** add `types.go`, `errors.go`, or `json.go` kind-splits. Do not add a separate `testdata/` harness unless a fixture is too large to inline.
@@ -66,18 +64,18 @@ One user JSON file at `~/.cursor/ai-toolkit/catalog.json`. Go encodes/decodes it
 
 `LoadState` / `SaveState` touch **only** `catalog.json`. They do **not** read or write `install-manifest.json` or `projects.registry`.
 
-### Migration script (bash dual-run)
+### Migration (in Go)
 
-[`scripts/migrate-to-catalog.sh`](../../scripts/migrate-to-catalog.sh) combines today’s files into `catalog.json`:
+`EnsureCatalogJSON` (`cmd/toolkit/internal/install/migrate_catalog.go`) combines today’s files into `catalog.json`:
 
 1. Read `install-manifest.json` (install fields) if present.
 2. Parse `projects.registry` into a `projects` array (skip blanks, comments, malformed rows, invalid modes).
 3. Write `catalog.json`. Leave both source files unchanged.
 4. Safe to re-run (overwrites `catalog.json` from the current sources).
 
-Requires `jq`. Optional arg: toolkit dir (default `~/.cursor/ai-toolkit`).
+No `jq` or repo checkout is needed: migration runs inside the toolkit binary, before any install assets are downloaded.
 
-Bash install/rules keep using the original two files until cutover. **`install.sh` calls this script when `catalog.json` is missing** (and a manifest or registry exists) so Go dual-run sees prior state.
+Bash install/rules keep using the original two files until cutover. **`toolkit update` runs the Go migration when `catalog.json` is missing** (and a manifest or registry exists) so Go sees prior state.
 
 Do not store GitHub tokens in these files.
 
@@ -100,7 +98,7 @@ Do not store GitHub tokens in these files.
 - [x] `cmd/toolkit/catalog.go` exists with `DefaultManifest`, `LoadState`/`SaveState` for `catalog.json` only.
 - [x] Round-trip `catalog.json` with stable two-space pretty-print is a `trial` row.
 - [x] `DefaultManifest` vs `rules/manifest.json` parity is a `trial` row, and CI runs it (`go -C cmd/toolkit test .`).
-- [x] `scripts/migrate-to-catalog.sh` merges fixture sources into `catalog.json` without modifying them.
+- [x] The Go migration merges fixture sources into `catalog.json` without modifying them.
 
 ## Status (as of 2026-11-24)
 
@@ -110,7 +108,7 @@ Landed:
 
 - `DefaultManifest` baked into `cmd/toolkit/catalog.go`
 - `State` / `LoadState` / `SaveState` for `~/.cursor/ai-toolkit/catalog.json`
-- `scripts/migrate-to-catalog.sh` one-shot merge from bash files
+- `EnsureCatalogJSON` one-shot merge from bash files (in Go)
 - `catalog_test.go` trial coverage for parity, load, and round-trip
 
 ## Test plan

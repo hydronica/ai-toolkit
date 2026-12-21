@@ -24,7 +24,10 @@ func managedBinaryPath(binDir, name string) string {
 	return dest
 }
 
-func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, platform string) error {
+func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, platform string, out io.Writer) error {
+	if out == nil {
+		out = io.Discard
+	}
 	assetName := releaseAssetName(name, rel.Tag, platform)
 	url := rel.Assets[assetName]
 	if url == "" {
@@ -34,7 +37,7 @@ func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, pla
 	if err := os.MkdirAll(binTarget(), 0o755); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stdout, "Downloading %s %s for %s...\n", name, rel.Tag, platform)
+	fmt.Fprintf(out, "Downloading %s %s for %s...\n", name, rel.Tag, platform)
 	resp, err := gh.HTTPClient.Get(url)
 	if err != nil {
 		return fmt.Errorf("download %s: %w", name, err)
@@ -75,6 +78,6 @@ func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, pla
 		return fmt.Errorf("download %s: %w", name, err)
 	}
 	installed = true
-	fmt.Fprintf(os.Stdout, "Installed %s %s to %s\n", name, rel.Tag, dest)
+	fmt.Fprintf(out, "Installed %s %s to %s\n", name, rel.Tag, dest)
 	return nil
 }

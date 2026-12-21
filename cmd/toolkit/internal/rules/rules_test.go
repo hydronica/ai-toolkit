@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -214,12 +215,11 @@ func TestSyncAll(t *testing.T) {
 		if err := catalog.SaveState(toolkitDir, state); err != nil {
 			return "", err
 		}
-		out, err := captureStdout(func() error {
-			return SyncAll(remote.GitHubRemote{}, toolkitDir, false)
-		})
-		if err != nil {
+		var buf bytes.Buffer
+		if err := SyncAll(remote.GitHubRemote{}, toolkitDir, false, &buf, io.Discard); err != nil {
 			return "", err
 		}
+		out := buf.String()
 		var summary string
 		for _, line := range strings.Split(out, "\n") {
 			if strings.HasPrefix(line, "Sync summary:") {

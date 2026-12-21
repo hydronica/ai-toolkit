@@ -5,7 +5,7 @@ Keep this list in sync with the [overview README](README.md) command surface.
 
 Automated coverage today: [`scripts/test_install_layout.sh`](../../scripts/test_install_layout.sh) (shim smoke), Go trials under `cmd/toolkit/internal/install` (incl. `TestEnsureCatalogJSON`), and report trials in `cmd/toolkit/internal/gitreport`.
 
-**Status (Phase 6):** Install I1–I8, R1, R4, U1–U2 via `toolkit` / thin `install.sh`. R2–R3 (`--no-sync-rules` / `--sync-rules`) and I6 (`--force`) removed — use `catalog.json` repair semantics and automatic rule sync on asset changes. Legacy registry: migrate once with jq when `projects.registry` exists.
+**Status (Phase 6):** Install I1–I8, R1, R4, U1–U2 via `toolkit` / thin `install.sh`. R2–R3 (`--no-sync-rules` / `--sync-rules`) and I6 (`--force`) removed — use `catalog.json` repair semantics and automatic rule sync on asset changes. Legacy registry: migrate once, in Go, when `projects.registry` exists.
 
 ## Install modes
 

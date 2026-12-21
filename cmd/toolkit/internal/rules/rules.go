@@ -51,16 +51,38 @@ type InstallOpts struct {
 	Manifest    catalog.Manifest
 	Source      RulesSource // resolved by InstallProject
 	Remote      remote.GitHubRemote
+	Out         io.Writer // nil uses os.Stdout
+	Err         io.Writer // nil uses os.Stderr
+}
+
+func (o InstallOpts) outWriter() io.Writer {
+	if o.Out == nil {
+		return os.Stdout
+	}
+	return o.Out
+}
+
+func (o InstallOpts) errWriter() io.Writer {
+	if o.Err == nil {
+		return os.Stderr
+	}
+	return o.Err
 }
 
 // SyncAll reinstalls rules for every project registered in catalog.json.
-func SyncAll(gh remote.GitHubRemote, toolkitDir string, dryRun bool) error {
+func SyncAll(gh remote.GitHubRemote, toolkitDir string, dryRun bool, out, errW io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
+	if errW == nil {
+		errW = os.Stderr
+	}
 	state, err := catalog.LoadState(toolkitDir)
 	if err != nil {
 		return err
 	}
 	if len(state.Projects) == 0 {
-		fmt.Fprintln(os.Stdout, "No registered projects; nothing to sync.")
+		fmt.Fprintln(out, "No registered projects; nothing to sync.")
 		return nil
 	}
 	src, cleanup, err := ResolveRulesSource(gh, toolkitDir, "")
@@ -68,13 +90,13 @@ func SyncAll(gh remote.GitHubRemote, toolkitDir string, dryRun bool) error {
 		return err
 	}
 	defer cleanup()
-	fmt.Fprintf(os.Stdout, "Syncing %d registered project(s) from %s\n\n", len(state.Projects), src.Dir)
+	fmt.Fprintf(out, "Syncing %d registered project(s) from %s\n\n", len(state.Projects), src.Dir)
 	var updated, skipped, failed int
 	var issues []string
 	var failErrs []error
 	for _, p := range state.Projects {
 		if st, err := os.Stat(p.Path); err != nil || !st.IsDir() {
-			fmt.Fprintf(os.Stderr, "Warning: skipping missing project: %s\n", p.Path)
+			fmt.Fprintf(errW, "Warning: skipping missing project: %s\n", p.Path)
 			skipped++
 			issues = append(issues, p.Path+" (skipped)")
 			continue
@@ -86,6 +108,8 @@ func SyncAll(gh remote.GitHubRemote, toolkitDir string, dryRun bool) error {
 			ToolkitDir:  toolkitDir,
 			Manifest:    catalog.DefaultManifest,
 			Source:      src,
+			Out:         out,
+			Err:         errW,
 		})
 		switch {
 		case err == nil:
@@ -99,15 +123,15 @@ func SyncAll(gh remote.GitHubRemote, toolkitDir string, dryRun bool) error {
 			issues = append(issues, p.Path+" (failed)")
 		}
 	}
-	fmt.Fprintf(os.Stdout, "Sync summary: updated=%d skipped=%d failed=%d\n", updated, skipped, failed)
+	fmt.Fprintf(out, "Sync summary: updated=%d skipped=%d failed=%d\n", updated, skipped, failed)
 	if len(issues) > 0 {
-		fmt.Fprintln(os.Stdout, "Issues:")
+		fmt.Fprintln(out, "Issues:")
 		for _, issue := range issues {
-			fmt.Fprintf(os.Stdout, "  - %s\n", issue)
+			fmt.Fprintf(out, "  - %s\n", issue)
 		}
 	}
 	if dryRun {
-		fmt.Fprintln(os.Stdout, "\nDry run — no files written.")
+		fmt.Fprintln(out, "\nDry run — no files written.")
 		return nil
 	}
 	if failed > 0 {
@@ -329,7 +353,7 @@ func InstallProject(opts InstallOpts) error {
 	if err != nil || opts.DryRun {
 		return err
 	}
-	fmt.Fprintln(os.Stdout, "Reload the workspace in Cursor if rules do not appear immediately.")
+	fmt.Fprintln(opts.outWriter(), "Reload the workspace in Cursor if rules do not appear immediately.")
 	return nil
 }
 
@@ -356,7 +380,7 @@ func Install(opts InstallOpts) error {
 			return fmt.Errorf("rule file missing in source: %s", file)
 		}
 	}
-	fmt.Fprint(os.Stdout, previewText(root, mode, sel))
+	fmt.Fprint(opts.outWriter(), previewText(root, mode, sel))
 	if opts.DryRun {
 		return nil
 	}
@@ -368,15 +392,15 @@ func Install(opts InstallOpts) error {
 	if err := catalog.SaveState(opts.ToolkitDir, state); err != nil {
 		return err
 	}
-	installed, err := installFiles(opts.Source.Dir, mode, root, sel.Rules)
+	installed, err := installFiles(opts.Source.Dir, mode, root, sel.Rules, opts.errWriter())
 	if err != nil {
 		state.UnregisterProject(root)
 		_ = catalog.SaveState(opts.ToolkitDir, state)
 		return err
 	}
-	fmt.Fprintf(os.Stdout, "Installed to %s/.cursor/rules/%s/ (%s)\n\n", root, repoName, installed)
+	fmt.Fprintf(opts.outWriter(), "Installed to %s/.cursor/rules/%s/ (%s)\n\n", root, repoName, installed)
 	if usedFallback {
-		fmt.Fprintln(os.Stdout, "Installed using copy from online (link mode unavailable for remote rules source).")
+		fmt.Fprintln(opts.outWriter(), "Installed using copy from online (link mode unavailable for remote rules source).")
 	}
 	return nil
 }
@@ -400,7 +424,7 @@ func previewText(root, mode string, sel Selection) string {
 
 // installFiles links or copies files into the project and returns the mode used.
 // A failed symlink falls back to copying every file.
-func installFiles(sourceDir, mode, projectRoot string, files []string) (string, error) {
+func installFiles(sourceDir, mode, projectRoot string, files []string, errW io.Writer) (string, error) {
 	target := filepath.Join(projectRoot, ".cursor", "rules", repoName)
 	if err := os.RemoveAll(target); err != nil {
 		return "", err
@@ -418,7 +442,7 @@ func installFiles(sourceDir, mode, projectRoot string, files []string) (string, 
 		if linkErr == nil {
 			return "link", nil
 		}
-		fmt.Fprintf(os.Stderr, "Warning: symlink failed (%v); falling back to copy for this project.\n", linkErr)
+		fmt.Fprintf(errW, "Warning: symlink failed (%v); falling back to copy for this project.\n", linkErr)
 		if err := os.RemoveAll(target); err != nil {
 			return "", err
 		}

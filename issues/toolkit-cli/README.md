@@ -9,7 +9,7 @@ Last verified: **2026-12-11** (branch `go-toolkit`).
 | Phase | Status | Notes |
 |-------|--------|--------|
 | [0 — baseline](phase-00-baseline.md) | Done | Module layout, CI, [test matrix](test-matrix.md) |
-| [1 — catalog](phase-01-cli-and-config.md) | Done | `internal/catalog`, `catalog.json`, migrate script |
+| [1 — catalog](phase-01-cli-and-config.md) | Done | `internal/catalog`, `catalog.json`, Go migration |
 | [2 — install](phase-02-install.md) | Done | `update` / `uninstall` / `attribution` (`internal/install` planner) |
 | [3 — rules](phase-03-rules.md) | Done | `toolkit rules`; install sync uses `internal/rules` |
 | [4 — git helpers](phase-04-git-helpers.md) | Done | Section/JSON `trial` tests in `gitreport_test.go` |
@@ -25,7 +25,6 @@ Last verified: **2026-12-11** (branch `go-toolkit`).
 | `install.sh` | Download `toolkit` + `exec toolkit update --yes` (maps `--check` → `--dry-run`, `--check-attribution`) |
 | `uninstall.sh` | `exec toolkit uninstall` |
 | `scripts/*_sum.sh` | **Shims** — deprecation on stderr, then `exec toolkit …` |
-| `migrate-to-catalog.sh` | One-shot legacy import; Go triggers when `catalog.json` missing |
 
 Helper reports (`review`, `pr`, `release`, `branch`) are implemented in Go. Prefer `toolkit` over the shims.
 
@@ -84,7 +83,6 @@ cmd/toolkit/
     remote/                   # GitHub download URLs for online install
     archive/                  # tarball helpers
 scripts/
-  migrate-to-catalog.sh       # legacy → catalog.json (dual-run)
   *_sum.sh                    # shims → toolkit (Phase 4+)
 ```
 
@@ -107,7 +105,7 @@ From [go-standards.mdc](../../rules/go-standards.mdc), [go-testing.mdc](../../ru
 | Tokens | Order: `GH_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, then `gh auth token` when `gh` is on PATH. No second login flow in v1. |
 | Command names | Skills/commands target `toolkit …`, not `*_sum.sh`. Shims preserve old paths until Phase 6 doc sweep. |
 | `cuse` / `db-query` | Separate binaries; see [combining-binaries.md](combining-binaries.md). |
-| Config | `catalog.json` is canonical (`link` / `copy` via `"mode"`). Legacy bash files migrate once via `migrate-to-catalog.sh`. |
+| Config | `catalog.json` is canonical (`link` / `copy` via `"mode"`). Legacy bash files migrate once, in Go, on first update. |
 | CLI flags | `toolkit update` uses `--dry-run` / `--yes`; edit `catalog.json` for mode. `install.sh` maps `--check` / `--check-attribution`. `toolkit.toml` deferred. |
 | Windows | Git Bash / WSL curl stub; document `go install` for Go users. No MSI in this work. |
 | Cutover | Dual-run until parity; then shims or delete bash in the same change as command/skill updates. |

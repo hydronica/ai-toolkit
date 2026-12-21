@@ -80,18 +80,18 @@ download_toolkit_binary() {
   trap 'rm -f "${tmp}"' RETURN
   echo "Downloading toolkit ${tag} (${asset})..." >&2
   curl -fsSL "${url}" -o "${tmp}" || die "download failed"
-  checksum_url="$(curl -fsSL "${GITHUB_API}" | sed -n 's/.*"browser_download_url": *"\([^\"]*checksums.txt[^\"]*\)".*/\1/p' | head -1)"
-  if [[ -n "${checksum_url}" ]]; then
-    sum="$(curl -fsSL "${checksum_url}" | awk -v a="${asset}" '$2 == a {print $1}')"
-    if [[ -n "${sum}" ]]; then
-      if command -v shasum >/dev/null 2>&1; then
-        expected="$(shasum -a 256 "${tmp}" | awk '{print $1}')"
-      else
-        expected="$(sha256sum "${tmp}" | awk '{print $1}')"
-      fi
-      [[ "${sum}" == "${expected}" ]] || die "checksum mismatch for ${asset}"
-    fi
+  checksum_url="$(curl -fsSL "${GITHUB_API}" | sed -n 's/.*"browser_download_url": *"\([^"]*\/toolkit_checksums\.txt\)".*/\1/p' | head -1)"
+  [[ -n "${checksum_url}" ]] || die "no toolkit_checksums.txt release asset (publish toolkit via GoReleaser first)"
+  sum="$(curl -fsSL "${checksum_url}" | awk -v a="${asset}" '$2 == a {print $1}')"
+  [[ -n "${sum}" ]] || die "no checksum entry for ${asset} in toolkit_checksums.txt"
+  if command -v shasum >/dev/null 2>&1; then
+    expected="$(shasum -a 256 "${tmp}" | awk '{print $1}')"
+  elif command -v sha256sum >/dev/null 2>&1; then
+    expected="$(sha256sum "${tmp}" | awk '{print $1}')"
+  else
+    die "no sha256 tool (shasum or sha256sum) to verify ${asset}"
   fi
+  [[ "${sum}" == "${expected}" ]] || die "checksum mismatch for ${asset}"
   mv "${tmp}" "${dest}"
   chmod +x "${dest}"
   trap - RETURN

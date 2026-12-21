@@ -527,7 +527,7 @@ func FormatPlan(p Plan) string {
 
 // Run executes the plan: assets, binaries, catalog snapshot, then optional rule sync.
 func Run(p Plan, opts RunOpts) (Snapshot, error) {
-	out, _ := runWriters(opts)
+	out, errW := runWriters(opts)
 	toolkitDir := opts.ToolkitDir
 	if toolkitDir == "" {
 		toolkitDir = catalog.DefaultToolkitDir()
@@ -556,7 +556,7 @@ func Run(p Plan, opts RunOpts) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("asset install requires source root")
 	}
 
-	if err := installAssets(sourceRoot, p.Mode, p.AssetsAction, out); err != nil {
+	if err := installAssets(sourceRoot, p.Mode, p.AssetsAction, out, errW); err != nil {
 		return Snapshot{}, err
 	}
 
@@ -565,7 +565,7 @@ func Run(p Plan, opts RunOpts) (Snapshot, error) {
 		if root == "" && p.SourceKind == "online" {
 			root = binTarget()
 		}
-		if err := ensureBinaries(p, root); err != nil {
+		if err := ensureBinaries(p, root, out, errW); err != nil {
 			return Snapshot{}, err
 		}
 	}
@@ -592,7 +592,7 @@ func Run(p Plan, opts RunOpts) (Snapshot, error) {
 	}
 
 	if p.SyncRules {
-		if err := rules.SyncAll(p.Remote, toolkitDir, false); err != nil {
+		if err := rules.SyncAll(p.Remote, toolkitDir, false, out, errW); err != nil {
 			return res, fmt.Errorf("rule sync: %w", err)
 		}
 	}
@@ -613,32 +613,32 @@ func Run(p Plan, opts RunOpts) (Snapshot, error) {
 	fmt.Fprintf(out, "\nTo run the bundled scripts from anywhere, add this to your shell config (e.g. ~/.zshrc or ~/.bashrc):\n")
 	fmt.Fprintf(out, "  export PATH=\"${HOME}/.cursor/%s:${PATH}\"\n\n", repoName)
 	// Attribution is best-effort after install (matches bash); ignore read errors.
-	_ = Attribution()
-	checkGH()
+	_ = Attribution(out)
+	checkGH(out)
 	return res, nil
 }
 
-func installAssets(sourceRoot, mode, action string, out io.Writer) error {
+func installAssets(sourceRoot, mode, action string, out, errW io.Writer) error {
 	switch action {
 	case "skip":
 		fmt.Fprintln(out, "Assets unchanged; skipping reinstall.")
 		return nil
 	case "repair":
 		fmt.Fprintf(out, "Repairing missing or broken %s-mode assets...\n", mode)
-		return repairAssets(sourceRoot, mode)
+		return repairAssets(sourceRoot, mode, out, errW)
 	}
 	for _, resource := range resourceTypes {
-		if err := installResource(resource, sourceRoot, mode); err != nil {
+		if err := installResource(resource, sourceRoot, mode, errW); err != nil {
 			return err
 		}
 	}
-	if err := installBin(sourceRoot, mode); err != nil {
+	if err := installBin(sourceRoot, mode, out, errW); err != nil {
 		return err
 	}
-	return installRulesSource(sourceRoot, mode)
+	return installRulesSource(sourceRoot, mode, errW)
 }
 
-func installResource(resource, sourceRoot, mode string) error {
+func installResource(resource, sourceRoot, mode string, errW io.Writer) error {
 	target := filepath.Join(cursorDir(), resource, repoName)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", filepath.Dir(target), err)
@@ -646,18 +646,18 @@ func installResource(resource, sourceRoot, mode string) error {
 	src := filepath.Join(sourceRoot, resource)
 	return swapInstallTarget(target, func(dest string) error {
 		if mode == "link" {
-			return safeSymlink(src, dest)
+			return safeSymlink(src, dest, errW)
 		}
 		return copyPath(src, dest)
 	})
 }
 
-func installRulesSource(sourceRoot, mode string) error {
+func installRulesSource(sourceRoot, mode string, errW io.Writer) error {
 	target := rulesTarget()
 	src := filepath.Join(sourceRoot, rulesDir)
 	return swapInstallTarget(target, func(dest string) error {
 		if mode == "link" {
-			return safeSymlink(src, dest)
+			return safeSymlink(src, dest, errW)
 		}
 		return copyPath(src, dest)
 	})
@@ -694,8 +694,8 @@ func swapInstallTarget(target string, install func(dest string) error) error {
 	return nil
 }
 
-func installBin(sourceRoot, mode string) error {
-	if err := migrateLegacyBinTarget(); err != nil {
+func installBin(sourceRoot, mode string, out, errW io.Writer) error {
+	if err := migrateLegacyBinTarget(out); err != nil {
 		return err
 	}
 	target := binTarget()
@@ -722,7 +722,7 @@ func installBin(sourceRoot, mode string) error {
 		_ = os.RemoveAll(dest)
 		src := filepath.Join(srcDir, base)
 		if mode == "link" {
-			if err := safeSymlink(src, dest); err != nil {
+			if err := safeSymlink(src, dest, errW); err != nil {
 				return err
 			}
 			continue
@@ -764,42 +764,42 @@ func installBin(sourceRoot, mode string) error {
 	return nil
 }
 
-func repairAssets(sourceRoot, mode string) error {
+func repairAssets(sourceRoot, mode string, out, errW io.Writer) error {
 	for _, resource := range resourceTypes {
 		target := filepath.Join(cursorDir(), resource, repoName)
 		if mode == "link" {
 			if !linkTargetMatches(target, filepath.Join(sourceRoot, resource)) {
-				if err := installResource(resource, sourceRoot, "link"); err != nil {
+				if err := installResource(resource, sourceRoot, "link", errW); err != nil {
 					return err
 				}
 			}
 		} else if !copyTargetPresent(target) {
-			if err := installResource(resource, sourceRoot, "copy"); err != nil {
+			if err := installResource(resource, sourceRoot, "copy", errW); err != nil {
 				return err
 			}
 		}
 	}
 	if mode == "link" {
 		if !linkTargetMatches(rulesTarget(), filepath.Join(sourceRoot, rulesDir)) {
-			if err := installRulesSource(sourceRoot, "link"); err != nil {
+			if err := installRulesSource(sourceRoot, "link", errW); err != nil {
 				return err
 			}
 		}
 	} else if !copyTargetPresent(rulesTarget()) {
-		if err := installRulesSource(sourceRoot, "copy"); err != nil {
+		if err := installRulesSource(sourceRoot, "copy", errW); err != nil {
 			return err
 		}
 	}
-	if err := installBin(sourceRoot, mode); err != nil {
+	if err := installBin(sourceRoot, mode, out, errW); err != nil {
 		return err
 	}
 	if mode == "link" {
-		return repairManagedBinaries(sourceRoot)
+		return repairManagedBinaries(sourceRoot, errW)
 	}
 	return nil
 }
 
-func repairManagedBinaries(sourceRoot string) error {
+func repairManagedBinaries(sourceRoot string, errW io.Writer) error {
 	for _, name := range managedBinaries {
 		src := filepath.Join(sourceRoot, binSourceDir, name)
 		dest := filepath.Join(binTarget(), name)
@@ -816,22 +816,22 @@ func repairManagedBinaries(sourceRoot string) error {
 			continue
 		}
 		_ = os.RemoveAll(dest)
-		if err := safeSymlink(src, dest); err != nil {
+		if err := safeSymlink(src, dest, errW); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func ensureBinaries(p Plan, sourceRoot string) error {
+func ensureBinaries(p Plan, sourceRoot string, out, errW io.Writer) error {
 	if p.SourceKind == "local" && commandExists("go") && fileExists(filepath.Join(sourceRoot, "Makefile")) {
-		return installManagedBinaries(sourceRoot, p.Mode)
+		return installManagedBinaries(sourceRoot, p.Mode, out, errW)
 	}
 	if p.LocalForced && p.BinariesAction == "install" {
 		return fmt.Errorf("--local requires Go and a Makefile in the clone to build binaries")
 	}
 	if p.SourceKind == "local" {
-		fmt.Fprintln(os.Stderr, "Warning: Go not available; downloading release binaries instead.")
+		fmt.Fprintln(errW, "Warning: Go not available; downloading release binaries instead.")
 	}
 	platform, err := detectPlatform()
 	if err != nil {
@@ -844,17 +844,17 @@ func ensureBinaries(p Plan, sourceRoot string) error {
 	for _, name := range managedBinaries {
 		installed := binaryInstalledVersion(binTarget(), name)
 		if !isExecutable(managedBinaryPath(binTarget(), name)) || !versionsMatch(installed, rel.Tag) {
-			if err := downloadReleaseBinary(p.Remote, rel, name, platform); err != nil {
+			if err := downloadReleaseBinary(p.Remote, rel, name, platform, out); err != nil {
 				return err
 			}
 		} else {
-			fmt.Fprintf(os.Stdout, "%s is up to date (%s)\n", name, rel.Tag)
+			fmt.Fprintf(out, "%s is up to date (%s)\n", name, rel.Tag)
 		}
 	}
 	return nil
 }
 
-func installManagedBinaries(sourceRoot, mode string) error {
+func installManagedBinaries(sourceRoot, mode string, out, errW io.Writer) error {
 	if !commandExists("go") {
 		return fmt.Errorf("missing required command: go")
 	}
@@ -863,8 +863,8 @@ func installManagedBinaries(sourceRoot, mode string) error {
 		return err
 	}
 	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdout = out
+	cmd.Stderr = errW
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("make cuse db-query: %w", err)
 	}
@@ -876,7 +876,7 @@ func installManagedBinaries(sourceRoot, mode string) error {
 		}
 		_ = os.RemoveAll(dest)
 		if mode == "link" {
-			if err := safeSymlink(src, dest); err != nil {
+			if err := safeSymlink(src, dest, errW); err != nil {
 				return err
 			}
 		} else {
@@ -887,9 +887,9 @@ func installManagedBinaries(sourceRoot, mode string) error {
 		}
 	}
 	if mode == "link" {
-		fmt.Fprintf(os.Stdout, "Linked binaries from %s/%s into %s\n", sourceRoot, binSourceDir, binTarget())
+		fmt.Fprintf(out, "Linked binaries from %s/%s into %s\n", sourceRoot, binSourceDir, binTarget())
 	} else {
-		fmt.Fprintf(os.Stdout, "Built binaries from local source into %s\n", binTarget())
+		fmt.Fprintf(out, "Built binaries from local source into %s\n", binTarget())
 	}
 	return nil
 }
@@ -916,7 +916,7 @@ func Uninstall(purgeProjectRules bool) error {
 	return nil
 }
 
-func migrateLegacyBinTarget() error {
+func migrateLegacyBinTarget(out io.Writer) error {
 	target := binTarget()
 	if !isSymlink(target) {
 		return nil
@@ -928,7 +928,7 @@ func migrateLegacyBinTarget() error {
 	if !filepath.IsAbs(legacyLink) {
 		legacyLink = filepath.Join(filepath.Dir(target), legacyLink)
 	}
-	fmt.Fprintf(os.Stdout, "Migrating legacy install: %s pointed at scripts/; converting to a real directory.\n", target)
+	fmt.Fprintf(out, "Migrating legacy install: %s pointed at scripts/; converting to a real directory.\n", target)
 	cleanupLegacySelfSymlinks(legacyLink)
 
 	tmp, err := os.MkdirTemp("", "toolkit-migrate-*")
@@ -1075,12 +1075,15 @@ func pathsSame(a, b string) bool {
 	return ca == cb
 }
 
-func safeSymlink(src, dest string) error {
+func safeSymlink(src, dest string, errW io.Writer) error {
 	if src == "" || dest == "" {
 		return fmt.Errorf("safe_symlink: missing path")
 	}
 	if pathsSame(src, dest) {
-		fmt.Fprintf(os.Stderr, "Warning: skipping self-symlink at %s\n", dest)
+		if errW == nil {
+			errW = io.Discard
+		}
+		fmt.Fprintf(errW, "Warning: skipping self-symlink at %s\n", dest)
 		return nil
 	}
 	return os.Symlink(src, dest)

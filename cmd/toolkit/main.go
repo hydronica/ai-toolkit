@@ -278,6 +278,9 @@ func runUninstall(rest []string) error {
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
 	return install.Uninstall(purge)
 }
 
@@ -288,7 +291,7 @@ func runAttribution(rest []string) error {
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
-	return install.Attribution()
+	return install.Attribution(os.Stdout)
 }
 
 func runRules(rest []string) error {
@@ -361,7 +364,7 @@ func runRulesSync(rest []string, toolkitDir string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	return rules.SyncAll(githubRemote, toolkitDir, false)
+	return rules.SyncAll(githubRemote, toolkitDir, false, os.Stdout, os.Stderr)
 }
 
 func runRulesList(rest []string, toolkitDir string) error {

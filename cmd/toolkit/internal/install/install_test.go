@@ -170,7 +170,8 @@ func TestMakePlan(t *testing.T) {
 }
 
 type runProfile struct {
-	Kind string
+	Kind       string
+	StdoutLeak string
 }
 
 func TestRun(t *testing.T) {
@@ -207,6 +208,27 @@ func TestRun(t *testing.T) {
 		silence := discardStdio(t)
 		defer silence()
 
+		// Regression: auto-update passes io.Discard as Out, so nothing in Run
+		// may write to the real os.Stdout (it corrupts e.g. `branch --json`).
+		var outBuf, errBuf bytes.Buffer
+		runCaptured := func(p Plan) (string, error) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				return "", err
+			}
+			oldOut := os.Stdout
+			os.Stdout = w
+			_, runErr := Run(p, RunOpts{Out: &outBuf, Err: &errBuf})
+			_ = w.Close()
+			os.Stdout = oldOut
+			leaked, err := io.ReadAll(r)
+			_ = r.Close()
+			if err != nil {
+				return "", err
+			}
+			return string(leaked), runErr
+		}
+
 		if in.Online {
 			srv := startFakeGitHub(t, home)
 			defer srv.Close()
@@ -234,8 +256,12 @@ func TestRun(t *testing.T) {
 			p.BinariesAction = "install"
 			p.SourceCommit = p.Release.Commit
 			p.SourceVersion = p.Release.Tag + "@" + p.Release.Commit[:7]
-			if _, err := Run(p, RunOpts{}); err != nil {
+			leak, err := runCaptured(p)
+			if err != nil {
 				return runProfile{}, err
+			}
+			if !strings.Contains(outBuf.String(), "Downloading cuse") || !strings.Contains(outBuf.String(), "Cursor attribution:") {
+				return runProfile{}, fmt.Errorf("run output missing download/attribution in configured writer:\n%s", outBuf.String())
 			}
 			sum, err := layoutSummary()
 			if err != nil {
@@ -247,7 +273,7 @@ func TestRun(t *testing.T) {
 			if !strings.Contains(sum, "cuse: file") && !strings.Contains(sum, "cuse: link") {
 				return runProfile{}, fmt.Errorf("online missing cuse in: %s", sum)
 			}
-			return runProfile{Kind: "ONLINE"}, nil
+			return runProfile{Kind: "ONLINE", StdoutLeak: leak}, nil
 		}
 
 		src, err := copyFixtureRepo(home, "ai-toolkit")
@@ -275,8 +301,16 @@ func TestRun(t *testing.T) {
 		if err != nil {
 			return runProfile{}, err
 		}
-		if _, err := Run(p, RunOpts{}); err != nil {
+		leak, err := runCaptured(p)
+		if err != nil {
 			return runProfile{}, err
+		}
+		builtLine := "Built binaries from local source"
+		if in.Mode == "link" {
+			builtLine = "Linked binaries from"
+		}
+		if !strings.Contains(outBuf.String(), builtLine) {
+			return runProfile{}, fmt.Errorf("run output missing %q in configured writer:\n%s", builtLine, outBuf.String())
 		}
 
 		sum, err := layoutSummary()
@@ -296,7 +330,7 @@ func TestRun(t *testing.T) {
 			if !strings.Contains(sum, "commands/ai-toolkit: link") {
 				return runProfile{}, fmt.Errorf("legacy link assets: %s", sum)
 			}
-			return runProfile{Kind: "LEGACY"}, nil
+			return runProfile{Kind: "LEGACY", StdoutLeak: leak}, nil
 		}
 		if in.Mode == "link" {
 			for _, line := range linkLines {
@@ -304,14 +338,14 @@ func TestRun(t *testing.T) {
 					return runProfile{}, fmt.Errorf("link missing %q in:\n%s", line, sum)
 				}
 			}
-			return runProfile{Kind: "LINK"}, nil
+			return runProfile{Kind: "LINK", StdoutLeak: leak}, nil
 		}
 		for _, line := range copyLines {
 			if !strings.Contains(sum, line) {
 				return runProfile{}, fmt.Errorf("copy missing %q in:\n%s", line, sum)
 			}
 		}
-		return runProfile{Kind: "COPY"}, nil
+		return runProfile{Kind: "COPY", StdoutLeak: leak}, nil
 	}
 
 	cases := trial.Cases[input, runProfile]{
@@ -324,11 +358,12 @@ func TestRun(t *testing.T) {
 }
 
 func TestEnsureCatalogJSON(t *testing.T) {
+	// Regression: legacy users outside a repo checkout have no migration
+	// script available and may have no jq. Migration runs inside the
+	// toolkit binary, so it needs neither a checkout, a script, nor jq.
 	type input struct {
-		Registry      bool
-		JQOnPath      bool
-		UseFake       bool
-		PlantMigrate  bool
+		Manifest string
+		Registry string
 	}
 	fn := func(in input) (string, error) {
 		home, restore, err := prepHome()
@@ -336,70 +371,94 @@ func TestEnsureCatalogJSON(t *testing.T) {
 			return "", err
 		}
 		defer restore()
+		restoreCwd := chdir(t, home)
+		defer restoreCwd()
+		oldPath := os.Getenv("PATH")
+		_ = os.Setenv("PATH", "")
+		defer func() { _ = os.Setenv("PATH", oldPath) }()
+
 		toolkitDir := filepath.Join(home, ".cursor", "ai-toolkit")
-		if in.PlantMigrate || in.UseFake {
-			if err := os.MkdirAll(binTarget(), 0o755); err != nil {
-				return "", err
-			}
-			if err := os.WriteFile(filepath.Join(binTarget(), "migrate-to-catalog.sh"), []byte("#!/bin/sh\nprintf '{\"projects\":[]}' > \"$1/catalog.json\"\n"), 0o755); err != nil {
-				return "", err
-			}
-			restoreCwd := chdir(t, home)
-			defer restoreCwd()
-		} else {
-			dir, err := os.MkdirTemp("", "toolkit-ensure-catalog-*")
-			if err != nil {
-				return "", err
-			}
-			defer os.RemoveAll(dir)
-			toolkitDir = dir
+		if err := os.MkdirAll(toolkitDir, 0o755); err != nil {
+			return "", err
 		}
-		catalogPath := filepath.Join(toolkitDir, catalog.CatalogFileName)
-
-		if in.Registry {
-			if err := os.WriteFile(filepath.Join(toolkitDir, "projects.registry"), []byte("/tmp/p|auto|link\n"), 0o644); err != nil {
+		if in.Manifest != "" {
+			if err := os.WriteFile(filepath.Join(toolkitDir, "install-manifest.json"), []byte(in.Manifest), 0o644); err != nil {
 				return "", err
 			}
 		}
-		if in.JQOnPath {
-			jqDir := filepath.Join(home, "fakebin")
-			if err := os.MkdirAll(jqDir, 0o755); err != nil {
+		if in.Registry != "" {
+			if err := os.WriteFile(filepath.Join(toolkitDir, "projects.registry"), []byte(in.Registry), 0o644); err != nil {
 				return "", err
 			}
-			if err := os.WriteFile(filepath.Join(jqDir, "jq"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-				return "", err
-			}
-			oldPath := os.Getenv("PATH")
-			_ = os.Setenv("PATH", jqDir+string(os.PathListSeparator)+"/usr/bin:/bin")
-			defer func() { _ = os.Setenv("PATH", oldPath) }()
-		} else if in.Registry {
-			oldPath := os.Getenv("PATH")
-			_ = os.Setenv("PATH", "")
-			defer func() { _ = os.Setenv("PATH", oldPath) }()
 		}
-
 		if err := EnsureCatalogJSON(toolkitDir); err != nil {
 			return "", err
 		}
-		if !fileExists(catalogPath) {
-			return "missing", nil
+		data, err := os.ReadFile(filepath.Join(toolkitDir, catalog.CatalogFileName))
+		if os.IsNotExist(err) {
+			return "", nil
 		}
-		return "created", nil
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
 	}
 	cases := trial.Cases[input, string]{
 		"no legacy files no-op": {
 			Input:    input{},
-			Expected: "missing",
+			Expected: "",
 		},
-		"registry without jq errors": {
-			Input: input{Registry: true, PlantMigrate: true},
-			ExpectedErr: errors.New(
-				"catalog.json missing and legacy install files need migration; install jq (https://jqlang.org/download/) then re-run toolkit update --yes",
-			),
+		"registry only migrates without jq or script": {
+			Input: input{Registry: "/tmp/p|auto|link\n\n   # comment\n/bad|auto|bogus\n/only|two\n|auto|copy\n/tmp/q||copy\n/tmp/r|g|copy\n"},
+			Expected: `{
+  "version": "",
+  "commit": "",
+  "source": "",
+  "mode": "",
+  "installed_at": "",
+  "auto_update": true,
+  "projects": [
+    {
+      "path": "/tmp/p"
+    },
+    {
+      "path": "/tmp/r"
+    }
+  ]
+}
+`,
 		},
-		"registry with jq creates catalog": {
-			Input:    input{Registry: true, JQOnPath: true, UseFake: true},
-			Expected: "created",
+		"manifest and registry merge": {
+			Input: input{
+				Manifest: `{"version":"v1.2.3","commit":"abc123","source":"local","mode":"link","installed_at":"2024-01-02T03:04:05Z","binaries":{"cuse":"v1.2.3","db-query":"v1.2.3"}}`,
+				Registry: "/tmp/p|auto|link\n",
+			},
+			Expected: `{
+  "version": "v1.2.3",
+  "commit": "abc123",
+  "source": "local",
+  "mode": "link",
+  "installed_at": "2024-01-02T03:04:05Z",
+  "auto_update": true,
+  "binaries": {
+    "cuse": "v1.2.3",
+    "db-query": "v1.2.3"
+  },
+  "projects": [
+    {
+      "path": "/tmp/p"
+    }
+  ]
+}
+`,
+		},
+		"manifest auto_update false preserved": {
+			Input:    input{Manifest: `{"version":"v2","auto_update":false}`},
+			Expected: "{\n  \"version\": \"v2\",\n  \"commit\": \"\",\n  \"source\": \"\",\n  \"mode\": \"\",\n  \"installed_at\": \"\",\n  \"auto_update\": false\n}\n",
+		},
+		"non-object manifest errors": {
+			Input:       input{Manifest: `[1,2,3]`},
+			ExpectedErr: errors.New("install-manifest.json root must be an object"),
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
@@ -502,18 +561,7 @@ func TestAttribution(t *testing.T) {
 		}()
 
 		var buf bytes.Buffer
-		oldOut := os.Stdout
-		r, w, err := os.Pipe()
-		if err != nil {
-			return "", err
-		}
-		os.Stdout = w
-		aerr := Attribution()
-		_ = w.Close()
-		os.Stdout = oldOut
-		_, _ = io.Copy(&buf, r)
-		_ = r.Close()
-		if aerr != nil {
+		if aerr := Attribution(&buf); aerr != nil {
 			return "", aerr
 		}
 		lines := []string{}
@@ -735,7 +783,7 @@ func fabricateInstalledLayout(home, src, mode string, seed Snapshot) (Snapshot, 
 		}
 		srcRes := filepath.Join(src, resource)
 		if mode == "link" {
-			return safeSymlink(srcRes, target)
+			return safeSymlink(srcRes, target, os.Stderr)
 		}
 		return copyDir(srcRes, target)
 	}
@@ -747,7 +795,7 @@ func fabricateInstalledLayout(home, src, mode string, seed Snapshot) (Snapshot, 
 	_ = os.RemoveAll(rulesTarget())
 	rulesSrc := filepath.Join(src, rulesDir)
 	if mode == "link" {
-		if err := safeSymlink(rulesSrc, rulesTarget()); err != nil {
+		if err := safeSymlink(rulesSrc, rulesTarget(), os.Stderr); err != nil {
 			return Snapshot{}, err
 		}
 	} else if err := copyDir(rulesSrc, rulesTarget()); err != nil {
@@ -758,7 +806,7 @@ func fabricateInstalledLayout(home, src, mode string, seed Snapshot) (Snapshot, 
 		srcBin := filepath.Join(src, binSourceDir, name)
 		_ = os.RemoveAll(dest)
 		if mode == "link" {
-			if err := safeSymlink(srcBin, dest); err != nil {
+			if err := safeSymlink(srcBin, dest, os.Stderr); err != nil {
 				return Snapshot{}, err
 			}
 		} else if err := copyFile(srcBin, dest); err != nil {

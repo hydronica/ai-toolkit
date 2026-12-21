@@ -47,37 +47,40 @@ func boolPtrStatus(v *bool) attrStatus {
 	return attrDisabled
 }
 
-// Attribution prints CLI/IDE attribution status (encoding/json, no jq).
-func Attribution() error {
-	fmt.Fprintln(os.Stdout, "Cursor attribution:")
+// Attribution prints CLI/IDE attribution status (encoding/json, no jq) to out.
+func Attribution(out io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
+	fmt.Fprintln(out, "Cursor attribution:")
 	cliConfig := cursorCLIConfigPath()
 	commits, prs := readCLIAttribution(cliConfig)
-	printAttributionLine(os.Stdout, "CLI commits", commits, "could not read cli-config.json")
-	printAttributionLine(os.Stdout, "CLI PRs", prs, "could not read cli-config.json")
+	printAttributionLine(out, "CLI commits", commits, "could not read cli-config.json")
+	printAttributionLine(out, "CLI PRs", prs, "could not read cli-config.json")
 	if commits.on() || prs.on() {
-		fmt.Fprintf(os.Stdout, "    Disable in %s:\n", cliConfig)
-		fmt.Fprintln(os.Stdout, "      attribution.attributeCommitsToAgent: false")
-		fmt.Fprintln(os.Stdout, "      attribution.attributePRsToAgent: false")
+		fmt.Fprintf(out, "    Disable in %s:\n", cliConfig)
+		fmt.Fprintln(out, "      attribution.attributeCommitsToAgent: false")
+		fmt.Fprintln(out, "      attribution.attributePRsToAgent: false")
 	}
 
 	if !commandExists("sqlite3") {
-		fmt.Fprintln(os.Stdout, "  IDE commits: skipped (sqlite3 not installed)")
-		fmt.Fprintln(os.Stdout, "  IDE PRs:     skipped (sqlite3 not installed)")
+		fmt.Fprintln(out, "  IDE commits: skipped (sqlite3 not installed)")
+		fmt.Fprintln(out, "  IDE PRs:     skipped (sqlite3 not installed)")
 		return nil
 	}
 	vscdb, ok := cursorIDEVSCDBPath()
 	if !ok || !fileExists(vscdb) {
-		fmt.Fprintln(os.Stdout, "  IDE commits: unknown (Cursor state database not found)")
-		fmt.Fprintln(os.Stdout, "  IDE PRs:     unknown (Cursor state database not found)")
-		fmt.Fprintln(os.Stdout, "    Check Cursor Settings → Git & PRs → Attribution after opening Cursor")
+		fmt.Fprintln(out, "  IDE commits: unknown (Cursor state database not found)")
+		fmt.Fprintln(out, "  IDE PRs:     unknown (Cursor state database not found)")
+		fmt.Fprintln(out, "    Check Cursor Settings → Git & PRs → Attribution after opening Cursor")
 		return nil
 	}
 	ideCommits := readIDEAttributionFlag(vscdb, "cursor/attributeCommitsToAgent")
 	idePRs := readIDEAttributionFlag(vscdb, "cursor/attributePRsToAgent")
-	printAttributionLine(os.Stdout, "IDE commits", ideCommits, "")
-	printAttributionLine(os.Stdout, "IDE PRs", idePRs, "")
+	printAttributionLine(out, "IDE commits", ideCommits, "")
+	printAttributionLine(out, "IDE PRs", idePRs, "")
 	if ideCommits.on() || idePRs.on() {
-		fmt.Fprintln(os.Stdout, "    Disable in Cursor Settings → Git & PRs → Attribution")
+		fmt.Fprintln(out, "    Disable in Cursor Settings → Git & PRs → Attribution")
 	}
 	return nil
 }
@@ -159,19 +162,22 @@ func printAttributionLine(w io.Writer, label string, s attrStatus, unknownHint s
 	fmt.Fprintf(w, "  %s: %s\n", label, s)
 }
 
-func checkGH() {
+func checkGH(out io.Writer) {
+	if out == nil {
+		out = io.Discard
+	}
 	switch {
 	case gitreport.ResolveToken() != "":
-		fmt.Fprintln(os.Stdout, "GitHub token: available for toolkit pr / release / branch (GH_PAT, GH_TOKEN, or GITHUB_TOKEN).")
+		fmt.Fprintln(out, "GitHub token: available for toolkit pr / release / branch (GH_PAT, GH_TOKEN, or GITHUB_TOKEN).")
 	case commandExists("gh"):
 		if exec.Command("gh", "auth", "status").Run() == nil {
-			fmt.Fprintln(os.Stdout, "GitHub token: available via gh auth login (toolkit reads the stored token).")
+			fmt.Fprintln(out, "GitHub token: available via gh auth login (toolkit reads the stored token).")
 		} else {
-			fmt.Fprintln(os.Stdout, "GitHub token: not found. Set GH_PAT, GH_TOKEN, or GITHUB_TOKEN; or run: gh auth login")
-			fmt.Fprintln(os.Stdout, "  toolkit pr / release / branch skip GitHub metadata without a token.")
+			fmt.Fprintln(out, "GitHub token: not found. Set GH_PAT, GH_TOKEN, or GITHUB_TOKEN; or run: gh auth login")
+			fmt.Fprintln(out, "  toolkit pr / release / branch skip GitHub metadata without a token.")
 		}
 	default:
-		fmt.Fprintln(os.Stdout, "GitHub token: not found. Set GH_PAT, GH_TOKEN, or GITHUB_TOKEN for toolkit pr / release / branch.")
-		fmt.Fprintln(os.Stdout, "  Optional: install gh and run gh auth login (toolkit reuses the stored token).")
+		fmt.Fprintln(out, "GitHub token: not found. Set GH_PAT, GH_TOKEN, or GITHUB_TOKEN for toolkit pr / release / branch.")
+		fmt.Fprintln(out, "  Optional: install gh and run gh auth login (toolkit reuses the stored token).")
 	}
 }

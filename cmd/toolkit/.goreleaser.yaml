@@ -10,7 +10,10 @@ archives:
     name_template: "toolkit_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
 checksum:
-  name_template: "checksums.txt"
+  name_template: "toolkit_checksums.txt"
 
 changelog:
   sort: asc
+
+release:
+  mode: append

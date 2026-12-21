@@ -39,13 +39,12 @@ go install github.com/hydronica/ai-toolkit/cmd/toolkit@latest
 | `pr_sum.sh` / `review_sum.sh` / `release_sum.sh` / `branch_sum.sh` | Shims → `toolkit` |
 | `install-rules.sh` | **Deleted** — `toolkit rules` only |
 | `uninstall.sh` | Stub → `toolkit uninstall` |
-| `migrate-to-catalog.sh` | Kept; Go runs it once when legacy registry exists |
 
 ### Docs
 
 - `README.md`, `CONTRIBUTING.md`, `commands/*.md`, `skills/**/SKILL.md`, `docs/cursor.md`
 - Token env or optional `gh auth login` for reports; `gh pr create` / `gh release create` unchanged in command docs.
-- `catalog.json` canonical; legacy `projects.registry` → `catalog.json` via migrate script when jq is present.
+- `catalog.json` canonical; legacy `projects.registry` → `catalog.json` via the Go migration on first update.
 
 ## Out of scope
 
