@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -50,13 +53,16 @@ func offlineGitHub() remote.GitHubRemote {
 type runProfile struct {
 	Kind       string
 	StdoutLeak string
+	AutoUpdate bool
+	Projects   int
 }
 
 func TestRun(t *testing.T) {
 	type input struct {
-		Mode   string
-		Legacy bool
-		Online bool
+		Mode          string
+		Legacy        bool
+		LegacyCatalog bool
+		Online        bool
 	}
 	// Binaries are always real files in ~/.cursor/ai-toolkit; link mode applies to Cursor assets only.
 	binaryLayoutLines := []string{
@@ -166,13 +172,25 @@ func TestRun(t *testing.T) {
 			_ = os.MkdirAll(cursor, 0o755)
 			legacyDir := filepath.Join(src, "legacy-install-dir")
 			_ = os.MkdirAll(legacyDir, 0o755)
-			_ = os.WriteFile(filepath.Join(legacyDir, "projects.registry"), []byte("registry\n"), 0o644)
-			_ = os.WriteFile(filepath.Join(legacyDir, "install-manifest.json"), []byte("{}\n"), 0o644)
+			registry, manifest := "registry\n", "{}\n"
+			if in.LegacyCatalog {
+				registry = "/tmp/legacy-project|auto|link\n"
+				manifest = "{\"auto_update\":false}\n"
+			}
+			_ = os.WriteFile(filepath.Join(legacyDir, "projects.registry"), []byte(registry), 0o644)
+			_ = os.WriteFile(filepath.Join(legacyDir, "install-manifest.json"), []byte(manifest), 0o644)
 			_ = os.WriteFile(filepath.Join(legacyDir, ".env"), []byte("X=1\n"), 0o644)
 			_ = os.Symlink("cuse", filepath.Join(legacyDir, "cuse.self"))
 			_ = os.RemoveAll(filepath.Join(cursor, "ai-toolkit"))
 			if err := os.Symlink(legacyDir, filepath.Join(cursor, "ai-toolkit")); err != nil {
 				return runProfile{}, err
+			}
+			if in.LegacyCatalog {
+				// Mirror Update: catalog migration writes catalog.json
+				// through the legacy symlink before Run converts it.
+				if err := EnsureCatalogJSON(filepath.Join(home, ".cursor", "ai-toolkit")); err != nil {
+					return runProfile{}, err
+				}
 			}
 		}
 
@@ -204,6 +222,13 @@ func TestRun(t *testing.T) {
 			}
 			if !strings.Contains(sum, "commands/ai-toolkit: link") {
 				return runProfile{}, fmt.Errorf("legacy link assets: %s", sum)
+			}
+			if in.LegacyCatalog {
+				state, err := catalog.LoadState(bin)
+				if err != nil {
+					return runProfile{}, err
+				}
+				return runProfile{Kind: "LEGACY_CATALOG", StdoutLeak: leak, AutoUpdate: state.AutoUpdate, Projects: len(state.Projects)}, nil
 			}
 			return runProfile{Kind: "LEGACY", StdoutLeak: leak}, nil
 		}
@@ -238,10 +263,18 @@ func TestRun(t *testing.T) {
 		return runProfile{Kind: "COPY", StdoutLeak: leak}, nil
 	}
 
+	// Regression: EnsureCatalogJSON creates catalog.json in the legacy
+	// symlink target, then Run converts that symlink to a real directory.
+	// Conversion must preserve catalog.json so registered projects and
+	// auto_update survive the update.
 	cases := trial.Cases[input, runProfile]{
-		"link layout":               {Input: input{Mode: "link"}, Expected: runProfile{Kind: "LINK"}},
-		"copy layout":               {Input: input{Mode: "copy"}, Expected: runProfile{Kind: "COPY"}},
-		"legacy migration":          {Input: input{Mode: "link", Legacy: true}, Expected: runProfile{Kind: "LEGACY"}},
+		"link layout":      {Input: input{Mode: "link"}, Expected: runProfile{Kind: "LINK"}},
+		"copy layout":      {Input: input{Mode: "copy"}, Expected: runProfile{Kind: "COPY"}},
+		"legacy migration": {Input: input{Mode: "link", Legacy: true}, Expected: runProfile{Kind: "LEGACY"}},
+		"legacy migration preserves catalog": {
+			Input:    input{Mode: "link", Legacy: true, LegacyCatalog: true},
+			Expected: runProfile{Kind: "LEGACY_CATALOG", Projects: 1},
+		},
 		"online copy with httptest": {Input: input{Mode: "copy", Online: true}, Expected: runProfile{Kind: "ONLINE"}},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
@@ -445,6 +478,113 @@ func TestReleaseAssetName(t *testing.T) {
 		"cuse online asset": {
 			Input:    struct{ bin, tag, plat string }{"cuse", "v1.2.3", "darwin_arm64"},
 			Expected: "cuse_1.2.3_darwin_arm64",
+		},
+		"toolkit windows asset": {
+			Input:    struct{ bin, tag, plat string }{"toolkit", "v1.2.3", "windows_amd64"},
+			Expected: "toolkit_1.2.3_windows_amd64.exe",
+		},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
+}
+
+func TestDownloadReleaseBinary(t *testing.T) {
+	// Regression: the Go downloader installed release binaries without
+	// verifying the per-binary checksum file that GoReleaser publishes
+	// (cuse_checksums.txt, db-query_checksums.txt, toolkit_checksums.txt).
+	// Missing or mismatched checksums must fail closed and leave the
+	// installed binary untouched.
+	type input struct {
+		Name string
+		Sums string // ok|missing-asset|missing-entry|mismatch
+	}
+	type expected struct {
+		Content string
+		Failed  bool
+	}
+	stub := []byte("#!/bin/sh\necho stub\n")
+	const sentinel = "sentinel\n"
+
+	fn := func(in input) (expected, error) {
+		_, restore, err := prepHome()
+		if err != nil {
+			return expected{}, err
+		}
+		defer restore()
+
+		platform, err := detectPlatform()
+		if err != nil {
+			return expected{}, err
+		}
+		asset := releaseAssetName(in.Name, "v1.2.3", platform)
+		sum := sha256.Sum256(stub)
+		wantSum := hex.EncodeToString(sum[:])
+		entryName := asset
+		switch in.Sums {
+		case "mismatch":
+			wantSum = strings.Repeat("0", 64)
+		case "missing-entry":
+			entryName = "other_1.2.3_" + platform
+		}
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("/download/", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "_checksums.txt") {
+				_, _ = fmt.Fprintf(w, "%s  %s\n", wantSum, entryName)
+				return
+			}
+			_, _ = w.Write(stub)
+		})
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+
+		assets := map[string]string{asset: srv.URL + "/download/" + asset}
+		if in.Sums != "missing-asset" {
+			sumsName := in.Name + "_checksums.txt"
+			assets[sumsName] = srv.URL + "/download/" + sumsName
+		}
+
+		dest := managedBinaryPath(binTarget(), in.Name)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return expected{}, err
+		}
+		if err := os.WriteFile(dest, []byte(sentinel), 0o755); err != nil {
+			return expected{}, err
+		}
+
+		gh := remote.GitHubRemote{HTTPClient: srv.Client()}
+		rel := remote.Release{Tag: "v1.2.3", Assets: assets}
+		dlErr := downloadReleaseBinary(gh, rel, in.Name, platform, io.Discard)
+		data, err := os.ReadFile(dest)
+		if err != nil {
+			return expected{}, err
+		}
+		return expected{Content: string(data), Failed: dlErr != nil}, nil
+	}
+
+	cases := trial.Cases[input, expected]{
+		"cuse installs with correct checksum": {
+			Input:    input{Name: "cuse", Sums: "ok"},
+			Expected: expected{Content: string(stub)},
+		},
+		"db-query installs with correct checksum": {
+			Input:    input{Name: "db-query", Sums: "ok"},
+			Expected: expected{Content: string(stub)},
+		},
+		"toolkit installs with correct checksum": {
+			Input:    input{Name: "toolkit", Sums: "ok"},
+			Expected: expected{Content: string(stub)},
+		},
+		"missing checksum asset fails closed": {
+			Input:    input{Name: "toolkit", Sums: "missing-asset"},
+			Expected: expected{Content: sentinel, Failed: true},
+		},
+		"missing checksum entry fails closed": {
+			Input:    input{Name: "cuse", Sums: "missing-entry"},
+			Expected: expected{Content: sentinel, Failed: true},
+		},
+		"checksum mismatch fails closed": {
+			Input:    input{Name: "toolkit", Sums: "mismatch"},
+			Expected: expected{Content: sentinel, Failed: true},
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
@@ -709,7 +849,6 @@ func startFakeGitHub(t *testing.T, home string) *httptest.Server {
 	}
 	tag := "v9.9.9"
 	commit := "abcdef1234567890abcdef1234567890abcdef12"
-	versionNumber := "9.9.9"
 
 	srcRoot, err := copyFixtureRepo(home, "online-src")
 	if err != nil {
@@ -730,10 +869,15 @@ func startFakeGitHub(t *testing.T, home string) *httptest.Server {
 	mux.HandleFunc("/repos/"+remote.GitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
 		assets := []map[string]string{}
 		for _, name := range managedBinaries {
-			asset := name + "_" + versionNumber + "_" + platform
+			asset := releaseAssetName(name, tag, platform)
 			assets = append(assets, map[string]string{
 				"name":                 asset,
 				"browser_download_url": "http://" + r.Host + "/download/" + asset,
+			})
+			sumsName := name + "_checksums.txt"
+			assets = append(assets, map[string]string{
+				"name":                 sumsName,
+				"browser_download_url": "http://" + r.Host + "/download/" + sumsName,
 			})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -750,6 +894,13 @@ func startFakeGitHub(t *testing.T, home string) *httptest.Server {
 	})
 	mux.HandleFunc("/download/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
+		if strings.HasSuffix(r.URL.Path, "_checksums.txt") {
+			base := path.Base(r.URL.Path)
+			binName := strings.TrimSuffix(base, "_checksums.txt")
+			sum := sha256.Sum256(stubBin)
+			_, _ = fmt.Fprintf(w, "%s  %s\n", hex.EncodeToString(sum[:]), releaseAssetName(binName, tag, platform))
+			return
+		}
 		_, _ = w.Write(stubBin)
 	})
 	return httptest.NewServer(mux)

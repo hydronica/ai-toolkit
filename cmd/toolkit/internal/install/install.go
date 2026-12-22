@@ -2,6 +2,8 @@
 package install
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -314,7 +316,46 @@ func repairManagedBinaries(sourceRoot string, out, errW io.Writer) error {
 }
 
 func releaseAssetName(binName, tag, platform string) string {
-	return binName + "_" + strings.TrimPrefix(tag, "v") + "_" + platform
+	name := binName + "_" + strings.TrimPrefix(tag, "v") + "_" + platform
+	// GoReleaser binary archives append .exe on Windows; checksum
+	// entries use the same published asset name.
+	if strings.HasPrefix(platform, "windows_") {
+		name += ".exe"
+	}
+	return name
+}
+
+// fetchReleaseChecksum returns the expected SHA-256 hex digest for
+// assetName from the per-binary checksum file GoReleaser publishes
+// (<name>_checksums.txt). Missing asset or entry fails closed.
+func fetchReleaseChecksum(gh remote.GitHubRemote, rel remote.Release, name, assetName string) (string, error) {
+	checksumName := name + "_checksums.txt"
+	url := rel.Assets[checksumName]
+	if url == "" {
+		return "", fmt.Errorf("no release asset %s (publish %s via GoReleaser first)", checksumName, name)
+	}
+	resp, err := gh.HTTPClient.Get(url)
+	if err != nil {
+		return "", fmt.Errorf("download %s: %w", checksumName, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download %s: %s", checksumName, resp.Status)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("download %s: %w", checksumName, err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if strings.TrimPrefix(fields[1], "*") == assetName {
+			return strings.ToLower(fields[0]), nil
+		}
+	}
+	return "", fmt.Errorf("no checksum entry for %s in %s", assetName, checksumName)
 }
 
 func managedBinaryPath(binDir, name string) string {
@@ -333,6 +374,10 @@ func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, pla
 	url := rel.Assets[assetName]
 	if url == "" {
 		return fmt.Errorf("no release asset %s for platform %s", assetName, platform)
+	}
+	expectedChecksum, err := fetchReleaseChecksum(gh, rel, name, assetName)
+	if err != nil {
+		return err
 	}
 	dest := managedBinaryPath(binTarget(), name)
 	if err := os.MkdirAll(binTarget(), 0o755); err != nil {
@@ -359,8 +404,12 @@ func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, pla
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
+	digest := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, digest), resp.Body); err != nil {
 		return fmt.Errorf("download %s: %w", name, err)
+	}
+	if got := hex.EncodeToString(digest.Sum(nil)); !strings.EqualFold(got, expectedChecksum) {
+		return fmt.Errorf("checksum mismatch for %s: got %s want %s", assetName, got, expectedChecksum)
 	}
 	if err := tmp.Chmod(0o755); err != nil {
 		return fmt.Errorf("download %s: %w", name, err)
@@ -482,7 +531,11 @@ func migrateLegacyBinTarget(out io.Writer) error {
 	}
 	defer os.RemoveAll(tmp)
 
-	for _, base := range []string{"projects.registry", "install-manifest.json", "rules-source", ".env"} {
+	// catalog.json may have been created through the legacy symlink
+	// (EnsureCatalogJSON runs before Run) or may pre-date the update;
+	// either way it holds user configuration and must survive conversion.
+	preserved := []string{catalog.CatalogFileName, "projects.registry", "install-manifest.json", "rules-source", ".env"}
+	for _, base := range preserved {
 		path := filepath.Join(legacyLink, base)
 		if !exists(path) {
 			continue
@@ -499,7 +552,7 @@ func migrateLegacyBinTarget(out io.Writer) error {
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		return err
 	}
-	for _, base := range []string{"projects.registry", "install-manifest.json", "rules-source", ".env"} {
+	for _, base := range preserved {
 		src := filepath.Join(tmp, base)
 		if !exists(src) {
 			continue
