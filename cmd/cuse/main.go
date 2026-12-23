@@ -15,6 +15,10 @@ import (
 
 var version = "dev"
 
+// maxLoginAttempts bounds browser logins per run. A candidate Cursor rejects
+// is retried once with a fresh sign-in; it is never persisted.
+const maxLoginAttempts = 2
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "cuse: %v\n", err)
@@ -57,42 +61,55 @@ func run() error {
 			return err
 		}
 		rejectCookies = appendRejectCookie(rejectCookies, cookie)
+		// Delete the known-bad token now, before login, so a cancelled or
+		// timed-out login does not leave it to be retried on the next run.
+		if err := removeEnvKey(envPath, "CURSOR_COOKIE"); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not remove invalid cookie from %s: %v\n", envPath, err)
+		}
 		fmt.Fprintln(os.Stderr, "Cookie expired or invalid — starting browser login...")
 	} else {
 		fmt.Fprintln(os.Stderr, "No cookie found — starting browser login...")
 	}
 
-	// Fall through to browser login.
-	session, err := runLogin(ctx, *browser, rejectCookies)
-	if err != nil {
-		return fmt.Errorf("login: %w", err)
-	}
-
-	rawCookie, err := session.WaitForCookie()
-	if err != nil {
-		session.Close()
-		if errors.Is(err, ErrLoginBrowserClosed) {
-			return fmt.Errorf("login cancelled: browser was closed before sign-in completed")
+	for attempt := 1; ; attempt++ {
+		session, err := runLogin(ctx, *browser, rejectCookies)
+		if err != nil {
+			return fmt.Errorf("login: %w", err)
 		}
-		return fmt.Errorf("login: %w", err)
-	}
 
-	// Persist the new cookie.
-	if err := writeEnvKey(envPath, "CURSOR_COOKIE", rawCookie); err != nil {
+		rawCookie, err := session.WaitForCookie()
 		session.Close()
-		fmt.Fprintf(os.Stderr, "warning: could not save cookie to %s: %v\n", envPath, err)
-	} else {
-		fmt.Printf("Cookie saved to %s\n", envPath)
-	}
-	session.Close()
+		if err != nil {
+			if errors.Is(err, ErrLoginBrowserClosed) {
+				return fmt.Errorf("login cancelled: browser was closed before sign-in completed")
+			}
+			return fmt.Errorf("login: %w", err)
+		}
 
-	// Retry usage fetch with the new cookie.
-	result, err := fetchUsage(ctx, rawCookie, *debug)
-	if err != nil {
-		return fmt.Errorf("fetching usage after login: %w", err)
+		result, err := fetchUsage(ctx, rawCookie, *debug)
+		if err != nil && errors.Is(err, ErrAuthFailed) {
+			rejectCookies = appendRejectCookie(rejectCookies, rawCookie)
+			if attempt >= maxLoginAttempts {
+				return fmt.Errorf("login: Cursor rejected the sign-in token; it was not saved. Log out and back in at cursor.com, then run cuse again: %w", err)
+			}
+			fmt.Fprintln(os.Stderr, "Cursor rejected that sign-in token — opening the browser again; log out and back in at cursor.com to get a fresh token...")
+			continue
+		}
+
+		// Persist only a token that passed validation, or one whose failure
+		// was not auth (e.g. network), so a transient error does not force
+		// another browser login. Auth failures never reach this save.
+		if err := writeEnvKey(envPath, "CURSOR_COOKIE", rawCookie); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not save cookie to %s: %v\n", envPath, err)
+		} else {
+			fmt.Printf("Cookie saved to %s\n", envPath)
+		}
+		if err != nil {
+			return fmt.Errorf("fetching usage after login: %w", err)
+		}
+		fmt.Print(result.Format(time.Now()))
+		return nil
 	}
-	fmt.Print(result.Format(time.Now()))
-	return nil
 }
 
 // resolveEnvPath returns the path to .env in the same directory as the executable.

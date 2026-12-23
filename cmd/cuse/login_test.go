@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/chromedp/chromedp"
 	"github.com/hydronica/trial"
+	_ "modernc.org/sqlite"
 )
 
 func TestResolveLoginBrowser(t *testing.T) {
@@ -152,6 +154,85 @@ func TestFirefoxSessionIgnoresLauncherExit(t *testing.T) {
 	}
 	if session.ctx.Err() != nil {
 		t.Fatalf("context cancelled on launcher exit: %v", context.Cause(session.ctx))
+	}
+}
+
+// TestFirefoxSessionUsesExistingLogin covers an already logged-in Firefox
+// profile: WaitForCookie must return the existing token instead of hanging
+// until timeout waiting for it to change.
+func TestFirefoxSessionUsesExistingLogin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell script and HOME profile layouts")
+	}
+
+	home := t.TempDir()
+	var base, ini string
+	switch runtime.GOOS {
+	case "darwin":
+		base = filepath.Join(home, "Library", "Application Support", "Firefox")
+		ini = "[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/test.default\nDefault=1\n"
+	default:
+		base = filepath.Join(home, ".mozilla", "firefox")
+		ini = "[Profile0]\nName=default\nIsRelative=1\nPath=profiles/test.default\nDefault=1\n"
+	}
+	profileRel := "Profiles/test.default"
+	if runtime.GOOS != "darwin" {
+		profileRel = "profiles/test.default"
+	}
+	profileDir := filepath.Join(base, profileRel)
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "profiles.ini"), []byte(ini), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(profileDir, "cookies.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE moz_cookies (
+		id INTEGER PRIMARY KEY,
+		name TEXT,
+		value TEXT,
+		host TEXT,
+		path TEXT
+	)`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO moz_cookies (name, value, host, path) VALUES (?, ?, ?, ?)`,
+		cookieName, "existing-session-token", "cursor.com", "/",
+	); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	script := filepath.Join(t.TempDir(), "fake-firefox.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	// The token saved in .env already failed auth; the Firefox token differs.
+	session, err := newFirefoxSession(ctx, script, []string{"expired-env-token"})
+	if err != nil {
+		t.Fatalf("newFirefoxSession: %v", err)
+	}
+	defer session.Close()
+
+	got, err := session.WaitForCookie()
+	if err != nil {
+		t.Fatalf("WaitForCookie: %v", err)
+	}
+	if got != "existing-session-token" {
+		t.Fatalf("WaitForCookie() = %q, want existing-session-token", got)
 	}
 }
 

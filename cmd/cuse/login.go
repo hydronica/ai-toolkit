@@ -72,8 +72,8 @@ func (s *loginSession) Close() {
 }
 
 // WaitForCookie polls until WorkosCursorSessionToken appears or the session ends.
-// Cookies in rejectCookies (including the profile baseline for Firefox) are ignored
-// so a stale token does not end login before sign-in completes.
+// Cookies in rejectCookies (tokens that already failed auth) are ignored so a
+// known-bad token does not end login before sign-in completes.
 func (s *loginSession) WaitForCookie() (string, error) {
 	return waitForLoginCookie(s.ctx, s.readCookie, s.rejectCookies)
 }
@@ -149,17 +149,15 @@ func newFirefoxSession(parent context.Context, firefoxPath string, rejectCookies
 		return nil, fmt.Errorf("opening browser: %w", err)
 	}
 
-	// Firefox reads cookies from the user's existing profile. Capture the current
-	// token so WaitForCookie waits for a fresh login instead of reusing a stale one.
-	if cookiesPath, err := firefoxCookiesPath(); err == nil {
-		if baseline, err := readFirefoxCookie(cookiesPath); err == nil {
-			rejectCookies = appendRejectCookie(rejectCookies, baseline)
-		}
-	}
+	// Firefox reads cookies from the user's existing profile, so a token that
+	// is already present completes login on the first poll unless it is in
+	// rejectCookies (already failed auth). Rejecting the existing token would
+	// hang when the user is already logged in and the dashboard visit does not
+	// rotate the cookie.
 
 	// The launcher process often exits immediately after spawning the real browser
 	// (common on macOS). Do not treat launcher exit as the user closing the window;
-	// login completes when a fresh cookie appears, times out, or the user presses Ctrl-C.
+	// login completes when an unrejected cookie appears, times out, or the user presses Ctrl-C.
 	exited := make(chan struct{})
 	go func() {
 		defer close(exited)

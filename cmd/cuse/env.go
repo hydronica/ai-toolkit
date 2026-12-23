@@ -37,6 +37,44 @@ func loadEnvFile(path string) error {
 	return nil
 }
 
+// removeEnvKey deletes key from the .env file at path, preserving other
+// lines. A missing file is a no-op, and removing the last remaining line
+// deletes the file. Used for tokens Cursor has already rejected, so a
+// known-bad value is not retried on the next run.
+func removeEnvKey(path, key string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("opening env file: %w", err)
+	}
+	var lines []string
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, key+"=") {
+			lines = append(lines, line)
+		}
+	}
+	_ = f.Close()
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("reading env file: %w", err)
+	}
+
+	if len(lines) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("removing env file: %w", err)
+		}
+		return nil
+	}
+	out := strings.Join(lines, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(out), 0o600); err != nil {
+		return fmt.Errorf("writing env file: %w", err)
+	}
+	return nil
+}
+
 // writeEnvKey upserts key=value in the .env file at path.
 // If the key already exists on a line it is replaced; otherwise it is appended.
 // The file is created if it does not exist.
