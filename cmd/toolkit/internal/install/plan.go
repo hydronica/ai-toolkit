@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -447,15 +448,43 @@ func legacyShimsNeedRepair(now time.Time) bool {
 	return false
 }
 
-// FormatPlan prints the update plan text (toolkit update --dry-run).
-func FormatPlan(p Plan) string {
-	var b strings.Builder
-	b.WriteString("ai-toolkit update plan\n")
+func writePlanLinePlain(w io.Writer, label, value string) {
+	fmt.Fprintf(w, "  %-10s %s\n", label+":", value)
+}
+
+func shortCommit(full string) string {
+	if len(full) > 7 {
+		return full[:7]
+	}
+	return full
+}
+
+func installedCommitWarn(p Plan) bool {
+	if p.InstalledCommit == "" {
+		return true
+	}
+	return p.InstalledCommit != p.SourceCommit
+}
+
+func writePlanLineColoredCommit(w io.Writer, pal palette, label, commit, rest string, commitWarn bool) {
+	fmt.Fprintf(w, "  %-10s %s%s\n", label+":", pal.statusColor(commit, commitWarn), rest)
+}
+
+func writeSourceLine(w io.Writer, pal palette, p Plan) {
+	short := shortCommit(p.SourceCommit)
+	var rest string
+	if p.LocalForced && p.Branch != "" {
+		rest = fmt.Sprintf(" (%s) %s %s (branch %s)", p.SourceVersion, p.Mode, p.SourceKind, p.Branch)
+	} else {
+		rest = fmt.Sprintf(" (%s) %s %s", p.SourceVersion, p.Mode, p.SourceKind)
+	}
+	rest = pal.colorDirty(rest)
+	fmt.Fprintf(w, "  %-10s %s%s\n", "Source:", short, rest)
+}
+
+func writePlanBody(w io.Writer, pal palette, p Plan) {
 	if p.InstalledCommit != "" {
-		short := p.InstalledCommit
-		if len(short) > 7 {
-			short = short[:7]
-		}
+		short := shortCommit(p.InstalledCommit)
 		ver := p.InstalledVersion
 		if ver == "" {
 			ver = "unknown"
@@ -468,26 +497,20 @@ func FormatPlan(p Plan) string {
 		if src == "" {
 			src = "?"
 		}
-		fmt.Fprintf(&b, "  Installed:  %s (%s) %s %s\n", short, ver, mode, src)
+		rest := fmt.Sprintf(" (%s) %s %s", ver, mode, src)
+		writePlanLineColoredCommit(w, pal, "Installed", short, rest, installedCommitWarn(p))
 	} else {
-		b.WriteString("  Installed:  (none)\n")
+		writePlanLinePlain(w, "Installed", pal.colorStatusPrefix("(none)", true))
 	}
-	short := p.SourceCommit
-	if len(short) > 7 {
-		short = short[:7]
-	}
-	if p.LocalForced && p.Branch != "" {
-		fmt.Fprintf(&b, "  Source:     %s (%s) %s %s (branch %s)\n", short, p.SourceVersion, p.Mode, p.SourceKind, p.Branch)
-	} else {
-		fmt.Fprintf(&b, "  Source:     %s (%s) %s %s\n", short, p.SourceVersion, p.Mode, p.SourceKind)
-	}
+	writeSourceLine(w, pal, p)
+
 	switch p.AssetsAction {
 	case "skip":
-		b.WriteString("  Assets:     skip (unchanged)\n")
+		writePlanLinePlain(w, "Assets", "skip (unchanged)")
 	case "repair":
-		b.WriteString("  Assets:     repair (fix missing or broken assets)\n")
+		writePlanLinePlain(w, "Assets", "repair (fix missing or broken assets)")
 	default:
-		b.WriteString("  Assets:     install\n")
+		writePlanLinePlain(w, "Assets", "install")
 	}
 	switch p.BinariesAction {
 	case "skip":
@@ -499,20 +522,38 @@ func FormatPlan(p Plan) string {
 		if dbVer == "" {
 			dbVer = "missing"
 		}
-		fmt.Fprintf(&b, "  Binaries:   skip (cuse %s, db-query %s)\n", cuseVer, dbVer)
+		writePlanLinePlain(w, "Binaries", fmt.Sprintf("skip (cuse %s, db-query %s)", cuseVer, dbVer))
 	case "install":
 		if p.SourceKind == "local" && localSourceBuildable(p.SourceRoot) {
-			b.WriteString("  Binaries:   build from local source into ~/.cursor/ai-toolkit\n")
+			writePlanLinePlain(w, "Binaries", "build from local source into ~/.cursor/ai-toolkit")
 		} else {
-			b.WriteString("  Binaries:   download from GitHub releases\n")
+			writePlanLinePlain(w, "Binaries", "download from GitHub releases")
 		}
 	default:
-		b.WriteString("  Binaries:   skip\n")
+		writePlanLinePlain(w, "Binaries", "skip")
 	}
 	if p.SyncRules {
-		b.WriteString("  Rule sync:  run\n")
+		writePlanLinePlain(w, "Rule sync", "run")
 	} else {
-		b.WriteString("  Rule sync:  skip (unchanged)\n")
+		writePlanLinePlain(w, "Rule sync", "skip (unchanged)")
 	}
-	return b.String()
+	writeHooksLine(w, pal)
+}
+
+// WritePlanReport prints the update plan, optional clone path, and repo status.
+func WritePlanReport(out io.Writer, p Plan, cloneRoot string, repoSt RepoStatus) {
+	if out == nil {
+		out = os.Stdout
+	}
+	pal := paletteFor(out)
+	fmt.Fprintln(out, "ai-toolkit update plan")
+	writePlanBody(out, pal, p)
+	writeRepoFooter(out, cloneRoot, repoSt)
+}
+
+// FormatPlan is the plain plan body (no clone footer); used in tests and golden output.
+func FormatPlan(p Plan) string {
+	var b strings.Builder
+	writePlanBody(&b, palette{}, p)
+	return "ai-toolkit update plan\n" + b.String()
 }

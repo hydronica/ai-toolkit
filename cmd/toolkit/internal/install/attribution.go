@@ -24,8 +24,6 @@ const (
 	attrDisabled
 )
 
-func (s attrStatus) on() bool { return s == attrEnabled }
-
 func (s attrStatus) String() string {
 	switch s {
 	case attrEnabled:
@@ -52,37 +50,42 @@ func Attribution(out io.Writer) error {
 	if out == nil {
 		out = os.Stdout
 	}
-	fmt.Fprintln(out, "Cursor attribution:")
+	pal := paletteFor(out)
 	cliConfig := cursorCLIConfigPath()
-	commits, prs := readCLIAttribution(cliConfig)
-	printAttributionLine(out, "CLI commits", commits, "could not read cli-config.json")
-	printAttributionLine(out, "CLI PRs", prs, "could not read cli-config.json")
-	if commits.on() || prs.on() {
-		fmt.Fprintf(out, "    Disable in %s:\n", cliConfig)
-		fmt.Fprintln(out, "      attribution.attributeCommitsToAgent: false")
-		fmt.Fprintln(out, "      attribution.attributePRsToAgent: false")
-	}
+	cliCommits, cliPRs := readCLIAttribution(cliConfig)
+	writeAttributionLine(out, pal, "CLI", cliCommits, cliPRs)
 
+	ideCommits, idePRs := ideAttributionStatus()
+	writeAttributionLine(out, pal, "IDE", ideCommits, idePRs)
+	return nil
+}
+
+func writeAttributionLine(w io.Writer, pal palette, which string, commits, prs attrStatus) {
+	fmt.Fprintf(w, "  Attribution %s: %s | PRs: %s\n",
+		which,
+		colorAttrStatus(pal, commits),
+		colorAttrStatus(pal, prs),
+	)
+}
+
+func colorAttrStatus(pal palette, s attrStatus) string {
+	return pal.statusColor(s.String(), s != attrDisabled)
+}
+
+func attributionOK(commits, prs attrStatus) bool {
+	return commits == attrDisabled && prs == attrDisabled
+}
+
+func ideAttributionStatus() (commits, prs attrStatus) {
 	if !commandExists("sqlite3") {
-		fmt.Fprintln(out, "  IDE commits: skipped (sqlite3 not installed)")
-		fmt.Fprintln(out, "  IDE PRs:     skipped (sqlite3 not installed)")
-		return nil
+		return attrUnknown, attrUnknown
 	}
 	vscdb, ok := cursorIDEVSCDBPath()
 	if !ok || !fileExists(vscdb) {
-		fmt.Fprintln(out, "  IDE commits: unknown (Cursor state database not found)")
-		fmt.Fprintln(out, "  IDE PRs:     unknown (Cursor state database not found)")
-		fmt.Fprintln(out, "    Check Cursor Settings → Git & PRs → Attribution after opening Cursor")
-		return nil
+		return attrUnknown, attrUnknown
 	}
-	ideCommits := readIDEAttributionFlag(vscdb, "cursor/attributeCommitsToAgent")
-	idePRs := readIDEAttributionFlag(vscdb, "cursor/attributePRsToAgent")
-	printAttributionLine(out, "IDE commits", ideCommits, "")
-	printAttributionLine(out, "IDE PRs", idePRs, "")
-	if ideCommits.on() || idePRs.on() {
-		fmt.Fprintln(out, "    Disable in Cursor Settings → Git & PRs → Attribution")
-	}
-	return nil
+	return readIDEAttributionFlag(vscdb, "cursor/attributeCommitsToAgent"),
+		readIDEAttributionFlag(vscdb, "cursor/attributePRsToAgent")
 }
 
 func cursorCLIConfigPath() string {
@@ -152,14 +155,6 @@ func readIDEAttributionFlag(vscdb, storageKey string) attrStatus {
 	default:
 		return attrEnabled
 	}
-}
-
-func printAttributionLine(w io.Writer, label string, s attrStatus, unknownHint string) {
-	if s == attrUnknown && unknownHint != "" {
-		fmt.Fprintf(w, "  %s: unknown (%s)\n", label, unknownHint)
-		return
-	}
-	fmt.Fprintf(w, "  %s: %s\n", label, s)
 }
 
 func checkGH(out io.Writer) {

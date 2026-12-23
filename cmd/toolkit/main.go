@@ -31,15 +31,13 @@ Usage:
   toolkit <command> [flags]
 
 Commands:
-  uninstall     Remove global toolkit install
-  install       Install or refresh global Cursor assets and binaries (alias for update)
-  update        Same as install
-  attribution   Print CLI/IDE attribution status
-  rules         Project rules (install|sync|list|purge|unregister)
-  review        Local review summary
-  pr            PR context summary
-  release       Release / tag context
-  branch        Branch audit
+  uninstall      Remove toolkit and depedencies
+  update|install Verify and update assets and binaries
+  rules          Project rules (install|sync|list|purge|unregister)
+  review         Local review summary
+  pr             PR context summary
+  release        Release / tag context
+  branch         Branch audit
 
 Global:
   -h, -help     Show this help
@@ -52,16 +50,16 @@ Usage:
   toolkit uninstall [--purge-project-rules]
 `
 
-const updateHelp = `toolkit update — install or refresh global Cursor assets and binaries
-
-install is an alias for update (same flags and behavior).
+const updateHelp = `toolkit update|install — install or refresh global Cursor assets and binaries
 
 Usage:
   toolkit update|install [--dry-run|-d] [--yes|-y] [--local]
 
-Prints an update plan. With no flags on a TTY, prompts before applying when the
-plan requires changes. --dry-run prints the plan only. --yes applies without a
-prompt (used by install.sh and background auto-update).
+Prints an update plan and Cursor CLI/IDE attribution status. With no flags on a
+TTY, prompts before applying when the plan requires changes. --dry-run prints
+the plan and attribution only. --yes applies without a prompt (used by
+install.sh and background auto-update). Attribution is also printed after a
+successful apply.
 
 --local installs from the current ai-toolkit clone HEAD on any branch (no git
 pull, no GitHub release fetch). Uncommitted changes in the clone are allowed.
@@ -76,12 +74,6 @@ Local installs fast-forward pull the ai-toolkit clone when the working tree is
 clean on the default branch. Online installs refresh from GitHub releases.
 Auto-update on other commands is controlled by "auto_update" in catalog.json
 (default true). Set AI_TOOLKIT_NO_AUTO_UPDATE=1 to skip for one process.
-`
-
-const attributionHelp = `toolkit attribution — print CLI/IDE attribution status
-
-Usage:
-  toolkit attribution
 `
 
 const rulesHelp = `toolkit rules — project rule management
@@ -189,8 +181,6 @@ func run(args []string) error {
 		return runUninstall(subArgv)
 	case "update", "install":
 		return runUpdate(args[0], subArgv)
-	case "attribution":
-		return runAttribution(subArgv)
 	case "rules":
 		return runRules(subArgv)
 	case "review":
@@ -286,16 +276,6 @@ func runUninstall(rest []string) error {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
 	return install.Uninstall(purge)
-}
-
-func runAttribution(rest []string) error {
-	fs := flag.NewFlagSet("attribution", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, attributionHelp) }
-	if err := fs.Parse(rest); err != nil {
-		return err
-	}
-	return install.Attribution(os.Stdout)
 }
 
 func runRules(rest []string) error {

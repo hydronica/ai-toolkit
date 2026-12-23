@@ -152,7 +152,7 @@ func TestRun(t *testing.T) {
 			if err != nil {
 				return runProfile{}, err
 			}
-			if !strings.Contains(outBuf.String(), "Downloading cuse") || !strings.Contains(outBuf.String(), "Cursor attribution:") {
+			if !strings.Contains(outBuf.String(), "Downloading cuse") || !strings.Contains(outBuf.String(), "  Attribution CLI:") {
 				return runProfile{}, fmt.Errorf("run output missing download/attribution in configured writer:\n%s", outBuf.String())
 			}
 			sum, err := layoutSummary()

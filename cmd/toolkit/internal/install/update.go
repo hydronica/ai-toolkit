@@ -153,7 +153,7 @@ func MaybeStartAutoUpdate(opts AutoUpdateTriggerOpts) (wait func(), err error) {
 		root := ResolveSourceRoot(opts.State, toolkitDir)
 		st := CheckLocalRepo(root)
 		if st.Kind != RepoOK {
-			writeCleanupPrompt(opts.Err, st, root)
+			writeCleanupPrompt(opts.Err, st, root, true)
 			_ = stampLastCheck(toolkitDir)
 			return noop, nil
 		}
@@ -195,18 +195,12 @@ func withinCooldown(last string) bool {
 	return time.Since(t) < DefaultCheckInterval
 }
 
-func writeCleanupPrompt(w io.Writer, st RepoStatus, root string) {
+func writeCleanupPrompt(w io.Writer, st RepoStatus, root string, footer bool) {
 	if w == nil {
 		w = os.Stderr
 	}
-	switch st.Kind {
-	case RepoDirty:
-		fmt.Fprintf(w, "ai-toolkit auto-update skipped: commit or stash local changes in %s, then run toolkit update.\n", root)
-	case RepoWrongBranch:
-		fmt.Fprintf(w, "ai-toolkit auto-update skipped: checkout branch %q in %s (current: %q), then run toolkit update.\n",
-			st.DefaultBranch, root, st.Branch)
-	case RepoMissing:
-		fmt.Fprintf(w, "ai-toolkit auto-update skipped: local source not found; run toolkit update --yes from your clone or set source_root in catalog.json.\n")
+	if footer {
+		writeRepoFooter(w, root, st)
 	}
 }
 
@@ -381,17 +375,20 @@ func Update(opts UpdateOpts) (UpdateResult, error) {
 		return UpdateResult{}, err
 	}
 
+	localRoot, repoSt := localRepoGate(state, plan, toolkitDir, opts.Local)
+
+	planShown := false
 	if opts.DryRun || !opts.Apply {
-		fmt.Fprint(out, FormatPlan(plan))
+		WritePlanReport(out, plan, localRoot, repoSt)
+		_ = Attribution(out)
+		planShown = true
 	}
 
 	if opts.DryRun {
 		return UpdateResult{Message: "dry-run"}, nil
 	}
-
-	localRoot, repoSt := localRepoGate(state, plan, toolkitDir, opts.Local)
 	if localRoot != "" && !repoAllowsUpdate(repoSt, opts.Local) {
-		writeCleanupPrompt(errW, repoSt, localRoot)
+		writeCleanupPrompt(errW, repoSt, localRoot, !planShown)
 		_ = stampLastCheck(toolkitDir)
 		return UpdateResult{Message: "skipped"}, nil
 	}
@@ -465,7 +462,7 @@ func applyUpdate(opts UpdateOpts, toolkitDir string, out, errW io.Writer) (Updat
 		root := ResolveSourceRoot(state, toolkitDir)
 		st := CheckLocalRepo(root)
 		if !repoAllowsUpdate(st, false) {
-			writeCleanupPrompt(errW, st, root)
+			writeCleanupPrompt(errW, st, root, true)
 			_ = stampLastCheck(toolkitDir)
 			return UpdateResult{Message: "skipped"}, nil
 		}
@@ -485,7 +482,7 @@ func applyUpdate(opts UpdateOpts, toolkitDir string, out, errW io.Writer) (Updat
 	if opts.Local {
 		st := CheckLocalRepo(plan.SourceRoot)
 		if !repoAllowsUpdate(st, true) {
-			writeCleanupPrompt(errW, st, plan.SourceRoot)
+			writeCleanupPrompt(errW, st, plan.SourceRoot, true)
 			_ = stampLastCheck(toolkitDir)
 			return UpdateResult{Message: "skipped"}, nil
 		}

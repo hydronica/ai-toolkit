@@ -179,8 +179,9 @@ func TestUpdate(t *testing.T) {
 		StaleHelpers   bool
 	}
 	type expected struct {
-		Message string
-		Plan    bool
+		Message     string
+		Plan        bool
+		Attribution bool
 	}
 
 	fn := func(in input) (expected, error) {
@@ -269,16 +270,18 @@ func TestUpdate(t *testing.T) {
 		if in.LegacyRegistry && fileExists(filepath.Join(toolkitDir, catalog.CatalogFileName)) {
 			return expected{}, fmt.Errorf("catalog.json created during dry-run")
 		}
+		out := buf.String()
 		return expected{
-			Message: res.Message,
-			Plan:    strings.Contains(buf.String(), "ai-toolkit update plan"),
+			Message:     res.Message,
+			Plan:        strings.Contains(out, "ai-toolkit update plan"),
+			Attribution: strings.Contains(out, "  Attribution CLI:"),
 		}, nil
 	}
 
 	cases := trial.Cases[input, expected]{
 		"dry-run prints plan": {
 			Input:    input{DryRun: true},
-			Expected: expected{Message: "dry-run", Plan: true},
+			Expected: expected{Message: "dry-run", Plan: true, Attribution: true},
 		},
 		"dirty local blocks apply": {
 			Input:    input{Dirty: true, Apply: true, Stale: true},
@@ -286,15 +289,15 @@ func TestUpdate(t *testing.T) {
 		},
 		"dirty clone allowed with --local": {
 			Input:    input{Dirty: true, Apply: true, Stale: true, Local: true},
-			Expected: expected{Message: "updated", Plan: false},
+			Expected: expected{Message: "updated", Plan: false, Attribution: true},
 		},
 		"local removes stale helpers with --local apply": {
 			Input:    input{Apply: true, UpToDate: true, Local: true, StaleHelpers: true},
-			Expected: expected{Message: "updated", Plan: false},
+			Expected: expected{Message: "updated", Plan: false, Attribution: true},
 		},
 		"prompt declined": {
 			Input:    input{Stale: true, PromptNo: true},
-			Expected: expected{Message: "cancelled", Plan: true},
+			Expected: expected{Message: "cancelled", Plan: true, Attribution: true},
 		},
 		"up to date": {
 			Input:    input{Apply: true, UpToDate: true},
@@ -306,11 +309,11 @@ func TestUpdate(t *testing.T) {
 		},
 		"local on feature branch dry-run shows branch": {
 			Input:    input{DryRun: true, Stale: true, OffBranch: true, Local: true},
-			Expected: expected{Message: "dry-run", Plan: true},
+			Expected: expected{Message: "dry-run", Plan: true, Attribution: true},
 		},
 		"dry-run skips legacy catalog migration": {
 			Input:    input{DryRun: true, LegacyRegistry: true, Stale: true},
-			Expected: expected{Message: "dry-run", Plan: true},
+			Expected: expected{Message: "dry-run", Plan: true, Attribution: true},
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)

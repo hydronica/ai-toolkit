@@ -16,10 +16,9 @@ readonly BIN_TARGET="${HOME}/.cursor/ai-toolkit"
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--check] [--check-attribution]
+Usage: install.sh [--check]
 
-  --check               Print update plan (toolkit update --dry-run)
-  --check-attribution   Print CLI/IDE attribution (toolkit attribution)
+  --check               Print update plan and CLI/IDE attribution (toolkit update --dry-run)
   -h, --help            Show this help
 
 Install mode and assets are controlled by toolkit and ~/.cursor/ai-toolkit/catalog.json
@@ -133,10 +132,7 @@ map_toolkit_args() {
       --check)
         TOOLKIT_ARGS=(update --dry-run)
         ;;
-      --check-attribution)
-        TOOLKIT_ARGS=(attribution)
-        ;;
-      --force|--link|--copy|--sync-rules|--no-sync-rules|--use-go)
+      --force|--link|--copy|--sync-rules|--no-sync-rules|--use-go|--check-attribution)
         die "${1} is no longer supported — edit catalog.json \"mode\" or use toolkit rules"
         ;;
       *)

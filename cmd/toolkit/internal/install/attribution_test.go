@@ -2,6 +2,7 @@ package install
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,13 +38,12 @@ func TestAttribution(t *testing.T) {
 		if aerr := Attribution(&buf); aerr != nil {
 			return "", aerr
 		}
-		lines := []string{}
 		for _, line := range strings.Split(buf.String(), "\n") {
-			if strings.HasPrefix(line, "  CLI ") {
-				lines = append(lines, line)
+			if strings.HasPrefix(line, "  Attribution CLI:") {
+				return line, nil
 			}
 		}
-		return strings.Join(lines, "\n"), nil
+		return "", fmt.Errorf("no CLI attribution line in:\n%s", buf.String())
 	}
 	cases := trial.Cases[string, string]{
 		"disabled via json": {
@@ -53,15 +53,15 @@ func TestAttribution(t *testing.T) {
     "attributePRsToAgent": false
   }
 }`,
-			Expected: "  CLI commits: disabled\n  CLI PRs: disabled",
+			Expected: "  Attribution CLI: disabled | PRs: disabled",
 		},
 		"missing config defaults enabled": {
 			Input:    "",
-			Expected: "  CLI commits: enabled\n  CLI PRs: enabled",
+			Expected: "  Attribution CLI: enabled | PRs: enabled",
 		},
 		"malformed json is unknown": {
 			Input:    "{not json",
-			Expected: "  CLI commits: unknown (could not read cli-config.json)\n  CLI PRs: unknown (could not read cli-config.json)",
+			Expected: "  Attribution CLI: unknown | PRs: unknown",
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
