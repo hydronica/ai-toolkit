@@ -43,7 +43,7 @@ var staleBinInstallFiles = []string{
 var (
 	resourceTypes    = []string{"commands", "skills", "agents"}
 	managedBinaries  = []string{"cuse", "db-query", "toolkit"}
-	localBinaryPaths = []string{"cmd/cuse", "cmd/db-query", "cmd/toolkit", "Makefile"}
+	localBinaryPaths = []string{"cmd/cuse", "cmd/db-query", "cmd/toolkit"}
 )
 
 // Snapshot is the install-relevant catalog.json fields (package main maps State).
@@ -103,6 +103,23 @@ func cursorDir() string {
 
 func binTarget() string {
 	return filepath.Join(cursorDir(), repoName)
+}
+
+// localSourceBuildable reports whether sourceRoot has Go modules for managed binaries.
+func localSourceBuildable(root string) bool {
+	if !commandExists("go") {
+		return false
+	}
+	for _, name := range managedBinaries {
+		cmdDir := filepath.Join(root, "cmd", name)
+		if st, err := os.Stat(filepath.Join(cmdDir, "go.mod")); err != nil || st.IsDir() {
+			return false
+		}
+		if st, err := os.Stat(filepath.Join(cmdDir, "main.go")); err != nil || st.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 func rulesTarget() string {
@@ -346,14 +363,13 @@ func localIsAtOrAhead(root, releaseCommit string) bool {
 
 func binariesNeedUpdate(kind, root, mode string, prior Snapshot, rel remote.Release) bool {
 	target := binTarget()
-	if kind == "local" && commandExists("go") && fileExists(filepath.Join(root, "Makefile")) {
+	if kind == "local" && localSourceBuildable(root) {
 		expected, err := localBinarySourceVersion(root)
 		if err != nil {
 			return true
 		}
 		for _, name := range managedBinaries {
-			path := filepath.Join(target, name)
-			if !isExecutable(path) {
+			if !isExecutable(managedBinaryPath(target, name)) {
 				return true
 			}
 			if !versionsMatch(binaryInstalledVersion(target, name), expected) {
@@ -369,7 +385,7 @@ func binariesNeedUpdate(kind, root, mode string, prior Snapshot, rel remote.Rele
 		return true
 	}
 	for _, name := range managedBinaries {
-		if !isExecutable(filepath.Join(target, name)) {
+		if !isExecutable(managedBinaryPath(target, name)) {
 			return true
 		}
 		if !versionsMatch(binaryInstalledVersion(target, name), rel.Tag) {
@@ -485,7 +501,7 @@ func FormatPlan(p Plan) string {
 		}
 		fmt.Fprintf(&b, "  Binaries:   skip (cuse %s, db-query %s)\n", cuseVer, dbVer)
 	case "install":
-		if p.SourceKind == "local" && commandExists("go") && fileExists(filepath.Join(p.SourceRoot, "Makefile")) {
+		if p.SourceKind == "local" && localSourceBuildable(p.SourceRoot) {
 			b.WriteString("  Binaries:   build from local source into ~/.cursor/ai-toolkit\n")
 		} else {
 			b.WriteString("  Binaries:   download from GitHub releases\n")
