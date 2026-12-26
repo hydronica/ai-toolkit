@@ -2,6 +2,7 @@
 package install
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -284,7 +285,7 @@ func repairAssets(sourceRoot, mode string, out, errW io.Writer) error {
 }
 
 func repairManagedBinaries(sourceRoot string, out, errW io.Writer) error {
-	if !commandExists("go") || !fileExists(filepath.Join(sourceRoot, "Makefile")) {
+	if !localSourceBuildable(sourceRoot) {
 		return nil
 	}
 	needRebuild := false
@@ -301,11 +302,8 @@ func repairManagedBinaries(sourceRoot string, out, errW io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver, "AI_TOOLKIT_BIN="+binTarget())
-	cmd.Stdout = out
-	cmd.Stderr = errW
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("make rebuild: %w", err)
+	if err := buildManagedBinaries(sourceRoot, binTarget(), ver, out, errW); err != nil {
+		return fmt.Errorf("rebuild binaries: %w", err)
 	}
 	for _, name := range managedBinaries {
 		if !isExecutable(managedBinaryPath(binTarget(), name)) {
@@ -359,11 +357,7 @@ func fetchReleaseChecksum(gh remote.GitHubRemote, rel remote.Release, name, asse
 }
 
 func managedBinaryPath(binDir, name string) string {
-	dest := filepath.Join(binDir, name)
-	if runtime.GOOS == "windows" {
-		dest += ".exe"
-	}
-	return dest
+	return filepath.Join(binDir, name)
 }
 
 func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, platform string, out io.Writer) error {
@@ -417,11 +411,14 @@ func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, pla
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("download %s: %w", name, err)
 	}
-	if runtime.GOOS == "windows" && fileExists(dest) {
-		old := dest + ".old"
-		_ = os.Remove(old)
-		if err := os.Rename(dest, old); err != nil {
-			return fmt.Errorf("download %s: %w", name, err)
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(dest + ".exe")
+		if fileExists(dest) {
+			old := dest + ".old"
+			_ = os.Remove(old)
+			if err := os.Rename(dest, old); err != nil {
+				return fmt.Errorf("download %s: %w", name, err)
+			}
 		}
 	}
 	if err := os.Rename(tmpPath, dest); err != nil {
@@ -433,11 +430,11 @@ func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, pla
 }
 
 func ensureBinaries(p Plan, sourceRoot string, out, errW io.Writer) error {
-	if p.SourceKind == "local" && commandExists("go") && fileExists(filepath.Join(sourceRoot, "Makefile")) {
+	if p.SourceKind == "local" && localSourceBuildable(sourceRoot) {
 		return installManagedBinaries(sourceRoot, out, errW)
 	}
 	if p.LocalForced && p.BinariesAction == "install" {
-		return fmt.Errorf("--local requires Go and a Makefile in the clone to build binaries")
+		return fmt.Errorf("--local requires Go and cmd/{cuse,db-query,toolkit} in the clone to build binaries")
 	}
 	if p.SourceKind == "local" {
 		fmt.Fprintln(errW, "Warning: Go not available; downloading release binaries instead.")
@@ -472,11 +469,8 @@ func installManagedBinaries(sourceRoot string, out, errW io.Writer) error {
 		return err
 	}
 	destBin := binTarget()
-	cmd := exec.Command("make", "-C", sourceRoot, "cuse", "db-query", "toolkit", "VERSION="+ver, "AI_TOOLKIT_BIN="+destBin)
-	cmd.Stdout = out
-	cmd.Stderr = errW
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("make cuse db-query toolkit: %w", err)
+	if err := buildManagedBinaries(sourceRoot, destBin, ver, out, errW); err != nil {
+		return err
 	}
 	for _, name := range managedBinaries {
 		dest := managedBinaryPath(destBin, name)
@@ -485,6 +479,32 @@ func installManagedBinaries(sourceRoot string, out, errW io.Writer) error {
 		}
 	}
 	fmt.Fprintf(out, "Built binaries from local source into %s\n", destBin)
+	return nil
+}
+
+func buildManagedBinaries(sourceRoot, destBin, ver string, out, errW io.Writer) error {
+	if err := os.MkdirAll(destBin, 0o755); err != nil {
+		return err
+	}
+	ldflags := "-X main.version=" + ver
+	for _, name := range managedBinaries {
+		cmdDir := filepath.Join(sourceRoot, "cmd", name)
+		dest := managedBinaryPath(destBin, name)
+		_ = os.Remove(dest)
+		_ = os.Remove(dest + ".exe")
+		cmd := exec.Command("go", "build", "-ldflags", ldflags, "-o", dest, ".")
+		cmd.Dir = cmdDir
+		var buildLog bytes.Buffer
+		cmd.Stdout = io.MultiWriter(out, &buildLog)
+		cmd.Stderr = io.MultiWriter(errW, &buildLog)
+		if err := cmd.Run(); err != nil {
+			detail := strings.TrimSpace(buildLog.String())
+			if detail != "" {
+				return fmt.Errorf("go build %s: %w: %s", name, err, detail)
+			}
+			return fmt.Errorf("go build %s: %w", name, err)
+		}
+	}
 	return nil
 }
 
@@ -612,7 +632,23 @@ func isExecutable(path string) bool {
 	if err != nil || st.IsDir() {
 		return false
 	}
+	if runtime.GOOS == "windows" {
+		return st.Mode().IsRegular() && isPEExecutable(path)
+	}
 	return st.Mode()&0o111 != 0
+}
+
+func isPEExecutable(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [2]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return false
+	}
+	return hdr[0] == 'M' && hdr[1] == 'Z'
 }
 
 func isSymlink(path string) bool {
@@ -778,7 +814,14 @@ func layoutSummary() (string, error) {
 		lines = append(lines, "ai-toolkit/ dir")
 		entries, _ := os.ReadDir(bin)
 		for _, e := range entries {
-			lines = append(lines, "  "+describePath(filepath.Join(bin, e.Name()), e.Name()))
+			label := e.Name()
+			for _, name := range managedBinaries {
+				if strings.EqualFold(label, name) || strings.EqualFold(label, name+".exe") {
+					label = name
+					break
+				}
+			}
+			lines = append(lines, "  "+describePath(filepath.Join(bin, e.Name()), label))
 		}
 	} else {
 		lines = append(lines, "ai-toolkit missing")

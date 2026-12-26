@@ -18,6 +18,11 @@ Organize tools for consumption via the install/uninstall scripts (Cursor integra
 
 ## Installing the repo
 
+Supports 
+- macOS 
+- Linux
+- Windows with [Git Bash](https://git-scm.com/downloads) 
+
 clone and run `install.sh` or 
 
 ```
