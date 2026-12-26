@@ -357,11 +357,7 @@ func fetchReleaseChecksum(gh remote.GitHubRemote, rel remote.Release, name, asse
 }
 
 func managedBinaryPath(binDir, name string) string {
-	dest := filepath.Join(binDir, name)
-	if runtime.GOOS == "windows" {
-		dest += ".exe"
-	}
-	return dest
+	return filepath.Join(binDir, name)
 }
 
 func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, platform string, out io.Writer) error {
@@ -415,11 +411,14 @@ func downloadReleaseBinary(gh remote.GitHubRemote, rel remote.Release, name, pla
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("download %s: %w", name, err)
 	}
-	if runtime.GOOS == "windows" && fileExists(dest) {
-		old := dest + ".old"
-		_ = os.Remove(old)
-		if err := os.Rename(dest, old); err != nil {
-			return fmt.Errorf("download %s: %w", name, err)
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(dest + ".exe")
+		if fileExists(dest) {
+			old := dest + ".old"
+			_ = os.Remove(old)
+			if err := os.Rename(dest, old); err != nil {
+				return fmt.Errorf("download %s: %w", name, err)
+			}
 		}
 	}
 	if err := os.Rename(tmpPath, dest); err != nil {
@@ -492,6 +491,7 @@ func buildManagedBinaries(sourceRoot, destBin, ver string, out, errW io.Writer) 
 		cmdDir := filepath.Join(sourceRoot, "cmd", name)
 		dest := managedBinaryPath(destBin, name)
 		_ = os.Remove(dest)
+		_ = os.Remove(dest + ".exe")
 		cmd := exec.Command("go", "build", "-ldflags", ldflags, "-o", dest, ".")
 		cmd.Dir = cmdDir
 		var buildLog bytes.Buffer
@@ -633,9 +633,22 @@ func isExecutable(path string) bool {
 		return false
 	}
 	if runtime.GOOS == "windows" {
-		return strings.EqualFold(filepath.Ext(path), ".exe")
+		return st.Mode().IsRegular() && isPEExecutable(path)
 	}
 	return st.Mode()&0o111 != 0
+}
+
+func isPEExecutable(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [2]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return false
+	}
+	return hdr[0] == 'M' && hdr[1] == 'Z'
 }
 
 func isSymlink(path string) bool {

@@ -18,20 +18,24 @@ AI_TOOLKIT_BIN ?= $(HOME)/.cursor/ai-toolkit
 
 build: cuse db-query toolkit
 
-cuse:
+# Remove stale shell-script stubs from broken installs before go build.
+define build-managed-binary
 	@mkdir -p $(AI_TOOLKIT_BIN)
-	go -C cmd/cuse build -ldflags "-X main.version=$(VERSION)" -o $(AI_TOOLKIT_BIN)/cuse .
+	@rm -f $(AI_TOOLKIT_BIN)/$(1) $(AI_TOOLKIT_BIN)/$(1).exe $(AI_TOOLKIT_BIN)/$(1).old $(AI_TOOLKIT_BIN)/$(1).exe.old
+	go -C cmd/$(1) build -ldflags "-X main.version=$(VERSION)" -o $(AI_TOOLKIT_BIN)/$(1) .
+endef
+
+cuse:
+	$(call build-managed-binary,cuse)
 
 db-query:
-	@mkdir -p $(AI_TOOLKIT_BIN)
-	go -C cmd/db-query build -ldflags "-X main.version=$(VERSION)" -o $(AI_TOOLKIT_BIN)/db-query .
+	$(call build-managed-binary,db-query)
 
 toolkit:
-	@mkdir -p $(AI_TOOLKIT_BIN)
-	go -C cmd/toolkit build -ldflags "-X main.version=$(VERSION)" -o $(AI_TOOLKIT_BIN)/toolkit .
+	$(call build-managed-binary,toolkit)
 
 clean:
-	rm -f $(AI_TOOLKIT_BIN)/cuse $(AI_TOOLKIT_BIN)/db-query $(AI_TOOLKIT_BIN)/toolkit
+	rm -f $(AI_TOOLKIT_BIN)/cuse $(AI_TOOLKIT_BIN)/cuse.exe $(AI_TOOLKIT_BIN)/db-query $(AI_TOOLKIT_BIN)/db-query.exe $(AI_TOOLKIT_BIN)/toolkit $(AI_TOOLKIT_BIN)/toolkit.exe
 
 test:
 	go -C cmd/cuse test -cover ./...
