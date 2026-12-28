@@ -489,6 +489,7 @@ func applyUpdate(opts UpdateOpts, toolkitDir string, out, errW io.Writer) (Updat
 	}
 	if !plan.NeedsWork() {
 		fmt.Fprintln(out, "ai-toolkit is up to date.")
+		ensureCuseHooks(errW)
 		if err := stampLastCheck(toolkitDir); err != nil {
 			return UpdateResult{}, err
 		}

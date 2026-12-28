@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hydronica/trial"
@@ -33,6 +34,28 @@ func TestRunUninstall(t *testing.T) {
 		"no args uninstalls": {
 			Input:    []string{},
 			Expected: "uninstalled",
+		},
+	}
+	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
+}
+
+func TestRunHookStdin(t *testing.T) {
+	t.Setenv("CUSE_DB", filepath.Join(t.TempDir(), "cuse.db"))
+	fn := func(in string) (string, error) {
+		return string(runHookStdin(strings.NewReader(in))), nil
+	}
+	cases := trial.Cases[string, string]{
+		"invalid JSON fail-open": {
+			Input:    `{`,
+			Expected: `{}`,
+		},
+		"stop": {
+			Input:    `{"hook_event_name":"stop"}`,
+			Expected: `{}`,
+		},
+		"beforeSubmitPrompt": {
+			Input:    `{"hook_event_name":"beforeSubmitPrompt"}`,
+			Expected: `{"continue":true}`,
 		},
 	}
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)

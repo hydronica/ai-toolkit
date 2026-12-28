@@ -57,10 +57,10 @@ func TestHooksPlanLine(t *testing.T) {
 			Expected: "disabled",
 		},
 		"partial install": {
-			Input:    `{"version":1,"hooks":{"stop":[{"command":"/x/cuse cuse hook"}]}}`,
+			Input:    `{"version":1,"hooks":{"stop":[{"command":"/x/toolkit hook"}]}}`,
 			Expected: "disabled",
 		},
-		"all managed events": {
+		"legacy cuse commands": {
 			Input: `{
   "version": 1,
   "hooks": {
@@ -71,6 +71,21 @@ func TestHooksPlanLine(t *testing.T) {
     "sessionEnd": [{"command": "/x/cuse cuse hook"}],
     "subagentStart": [{"command": "/x/cuse cuse hook"}],
     "subagentStop": [{"command": "/x/cuse cuse hook"}]
+  }
+}`,
+			Expected: "disabled",
+		},
+		"all managed events": {
+			Input: `{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [{"command": "/x/toolkit hook"}],
+    "beforeSubmitPrompt": [{"command": "/x/toolkit hook"}],
+    "afterAgentResponse": [{"command": "/x/toolkit hook"}],
+    "stop": [{"command": "/x/toolkit hook"}],
+    "sessionEnd": [{"command": "/x/toolkit hook"}],
+    "subagentStart": [{"command": "/x/toolkit hook"}],
+    "subagentStop": [{"command": "/x/toolkit hook"}]
   }
 }`,
 			Expected: "enabled",
@@ -87,11 +102,11 @@ func TestWriteCleanupPrompt(t *testing.T) {
 	}
 	cases := trial.Cases[RepoStatus, string]{
 		"dirty": {
-			Input: RepoStatus{Kind: RepoDirty},
+			Input:    RepoStatus{Kind: RepoDirty},
 			Expected: "  Clone:    /path/to/clone\n  Status:   dirty — run toolkit update --local\n",
 		},
 		"wrong branch": {
-			Input: RepoStatus{Kind: RepoWrongBranch, Branch: "feature", DefaultBranch: "main"},
+			Input:    RepoStatus{Kind: RepoWrongBranch, Branch: "feature", DefaultBranch: "main"},
 			Expected: "  Clone:    /path/to/clone\n  Status:   wrong-branch — run toolkit update --local\n",
 		},
 		"missing": {

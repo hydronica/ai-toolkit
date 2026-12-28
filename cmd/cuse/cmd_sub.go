@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/hydronica/ai-toolkit/cmd/cuse/internal/correlate"
 	"github.com/hydronica/ai-toolkit/cmd/cuse/internal/dashboard"
-	hookpkg "github.com/hydronica/ai-toolkit/cmd/cuse/internal/hooks"
 	"github.com/hydronica/ai-toolkit/cmd/cuse/internal/report"
 	"github.com/hydronica/ai-toolkit/cmd/cuse/internal/store"
 )
@@ -26,9 +24,12 @@ func dispatchSubcommand(args []string) (bool, error) {
 	}
 	switch args[0] {
 	case "hook":
-		return true, runHookCmd(args[1:])
+		// Leftover ~/.cursor/hooks.json may still invoke `cuse hook` until
+		// toolkit update rewrites the command. Fail-open with valid JSON.
+		fmt.Print(`{}`)
+		return true, nil
 	case "hooks":
-		return true, runHooksCmd(args[1:])
+		return true, fmt.Errorf("hooks moved to toolkit; run: toolkit hooks install")
 	case "sync":
 		return true, runSyncCmd(args[1:])
 	case "import":
@@ -41,65 +42,6 @@ func dispatchSubcommand(args []string) (bool, error) {
 		return true, runChatCmd(args[1:])
 	default:
 		return false, nil
-	}
-}
-
-func runHookCmd(args []string) error {
-	_ = flag.NewFlagSet("hook", flag.ContinueOnError).Parse(args)
-	dbPath := store.DefaultDBPath()
-	st, err := store.Open(dbPath)
-	if err != nil {
-		// Fail open for Cursor.
-		fmt.Print(`{}`)
-		return nil
-	}
-	defer st.Close()
-	data, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		fmt.Print(`{}`)
-		return nil
-	}
-	h := &hookpkg.Handler{Store: st}
-	out, _ := h.Run(data)
-	fmt.Print(string(out))
-	return nil
-}
-
-func runHooksCmd(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: cuse hooks install|uninstall|status")
-	}
-	path := hookpkg.DefaultHooksPath()
-	cmdPath, err := hookpkg.ResolveHookCommand()
-	if err != nil {
-		return err
-	}
-	switch args[0] {
-	case "install":
-		if err := hookpkg.InstallHooks(path, cmdPath); err != nil {
-			return err
-		}
-		fmt.Printf("Installed cuse hooks in %s\n", path)
-		return nil
-	case "uninstall":
-		if err := hookpkg.UninstallHooks(path); err != nil {
-			return err
-		}
-		fmt.Printf("Removed cuse hooks from %s\n", path)
-		return nil
-	case "status":
-		ok, err := hookpkg.HooksStatus(path)
-		if err != nil {
-			return err
-		}
-		if ok {
-			fmt.Println("cuse hooks: installed")
-		} else {
-			fmt.Println("cuse hooks: not fully installed (run: cuse hooks install)")
-		}
-		return nil
-	default:
-		return fmt.Errorf("unknown hooks subcommand: %s", args[0])
 	}
 }
 

@@ -13,7 +13,7 @@ Running `cuse` with no subcommand prints:
 - Percentage of billing period elapsed (to help pace usage)
 - On-demand spending (if enabled)
 
-With hooks and sync enabled, you can attribute dashboard usage events to individual chat windows and see model-level spend in SQLite (`~/.cursor/ai-toolkit/cuse.db`).
+With toolkit hooks and `cuse sync` enabled, you can attribute dashboard usage events to individual chat windows and see model-level spend in SQLite (`~/.cursor/ai-toolkit/cuse.db`).
 
 ## Installation
 
@@ -43,17 +43,15 @@ On first run (or when your session expires), cuse opens a dedicated browser wind
 - `-debug` — Print raw API responses for troubleshooting
 - `-browser firefox|chromium` — Browser for login. When unset, uses Firefox if installed, otherwise a Chromium-based browser (Chrome, Edge, Brave).
 
-### Hooks (chat windows)
+### Chat windows (toolkit hooks)
 
-`toolkit update` runs `cuse hooks install` when the `cuse` binary is present. You can also manage hooks manually:
+`toolkit update` (and `toolkit hooks install`) registers user-level `~/.cursor/hooks.json` entries that invoke `toolkit hook`. Cursor sends hook JSON to toolkit, which records conversation turn boundaries into `cuse.db`. Dashboard usage events do not include conversation IDs; correlation uses timestamps and models.
 
 ```bash
-cuse hooks install    # register user-level ~/.cursor/hooks.json entries
-cuse hooks status
-cuse hooks uninstall
+toolkit hooks install
+toolkit hooks status
+toolkit hooks uninstall
 ```
-
-Hooks record conversation turn boundaries into `cuse.db`. Dashboard usage events do not include conversation IDs; correlation uses timestamps and models.
 
 ### Sync and import
 
@@ -77,7 +75,7 @@ Reconciliation buckets (`exact`, `window_only`, `ambiguous`, `unattributed`) sum
 ### Environment
 
 - `CUSE_DB` — Override SQLite path (default `~/.cursor/ai-toolkit/cuse.db`)
-- `CUSE_NO_PROMPT_TITLE=1` — Do not store prompt previews as chat titles from hooks
+- `CUSE_NO_PROMPT_TITLE=1` — Do not store prompt previews as chat titles from toolkit hooks
 
 Example billing output:
 

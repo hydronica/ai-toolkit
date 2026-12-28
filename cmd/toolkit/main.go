@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	goconfig "github.com/hydronica/go-config"
 
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/catalog"
+	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/hooks"
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/install"
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/remote"
 	"github.com/hydronica/ai-toolkit/cmd/toolkit/internal/rules"
@@ -34,6 +36,8 @@ Commands:
   uninstall      Remove toolkit and depedencies
   update|install Verify and update assets and binaries
   rules          Project rules (install|sync|list|purge|unregister)
+  hooks          Cursor hooks (install|uninstall|status)
+  hook           Cursor hook handler (stdin JSON; used by hooks.json)
   review         Local review summary
   pr             PR context summary
   release        Release / tag context
@@ -74,6 +78,18 @@ Local installs fast-forward pull the ai-toolkit clone when the working tree is
 clean on the default branch. Online installs refresh from GitHub releases.
 Auto-update on other commands is controlled by "auto_update" in catalog.json
 (default true). Set AI_TOOLKIT_NO_AUTO_UPDATE=1 to skip for one process.
+`
+
+const hooksHelp = `toolkit hooks — Cursor hook registration
+
+Usage:
+  toolkit hooks install
+  toolkit hooks uninstall
+  toolkit hooks status
+
+toolkit update installs hooks into ~/.cursor/hooks.json. Cursor invokes
+"toolkit hook" with JSON on stdin; the handler writes chat telemetry to
+~/.cursor/ai-toolkit/cuse.db and prints JSON on stdout.
 `
 
 const rulesHelp = `toolkit rules — project rule management
@@ -120,6 +136,11 @@ type options struct{}
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "hook" {
+		// Fail-open for Cursor: never print help or run auto-update.
+		runHook()
+		return
+	}
 	for _, a := range args {
 		switch a {
 		case "-v", "-version":
@@ -153,7 +174,7 @@ func main() {
 // commandHasSubFlags lists commands whose flags must not be parsed by the root go-config FlagSet.
 func commandHasSubFlags(cmd string) bool {
 	switch cmd {
-	case "review", "pr", "release", "branch", "rules", "uninstall", "update", "install":
+	case "review", "pr", "release", "branch", "rules", "uninstall", "update", "install", "hooks":
 		return true
 	default:
 		return false
@@ -181,6 +202,8 @@ func run(args []string) error {
 		return runUninstall(subArgv)
 	case "update", "install":
 		return runUpdate(args[0], subArgv)
+	case "hooks":
+		return runHooks(subArgv)
 	case "rules":
 		return runRules(subArgv)
 	case "review":
@@ -198,7 +221,7 @@ func run(args []string) error {
 
 func skipAutoUpdate(args []string) bool {
 	switch args[0] {
-	case "uninstall", "update", "install":
+	case "uninstall", "update", "install", "hooks", "hook":
 		return true
 	case "rules":
 		if len(args) < 2 {
@@ -276,6 +299,67 @@ func runUninstall(rest []string) error {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
 	return install.Uninstall(purge)
+}
+
+func runHook() {
+	fmt.Print(string(runHookStdin(os.Stdin)))
+}
+
+func runHookStdin(r io.Reader) []byte {
+	st, err := hooks.Open(hooks.DefaultDBPath())
+	if err != nil {
+		return []byte(`{}`)
+	}
+	defer st.Close()
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return []byte(`{}`)
+	}
+	h := &hooks.Handler{Store: st}
+	out, _ := h.Run(data)
+	return out
+}
+
+func runHooks(rest []string) error {
+	if len(rest) < 1 {
+		fmt.Fprint(os.Stderr, hooksHelp)
+		return fmt.Errorf("hooks: expected subcommand (install|uninstall|status)")
+	}
+	path := hooks.DefaultHooksPath()
+	cmdPath, err := hooks.ResolveHookCommand()
+	if err != nil {
+		return err
+	}
+	switch rest[0] {
+	case "install":
+		if err := hooks.InstallHooks(path, cmdPath); err != nil {
+			return err
+		}
+		fmt.Printf("Installed toolkit hooks in %s\n", path)
+		return nil
+	case "uninstall":
+		if err := hooks.UninstallHooks(path); err != nil {
+			return err
+		}
+		fmt.Printf("Removed toolkit hooks from %s\n", path)
+		return nil
+	case "status":
+		ok, err := hooks.HooksStatus(path)
+		if err != nil {
+			return err
+		}
+		if ok {
+			fmt.Println("toolkit hooks: installed")
+		} else {
+			fmt.Println("toolkit hooks: not fully installed (run: toolkit hooks install)")
+		}
+		return nil
+	case "-h", "-help", "help":
+		fmt.Fprint(os.Stderr, hooksHelp)
+		return nil
+	default:
+		return fmt.Errorf("unknown hooks subcommand: %s", rest[0])
+	}
 }
 
 func runRules(rest []string) error {
