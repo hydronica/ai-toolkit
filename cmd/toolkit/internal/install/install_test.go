@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -30,13 +31,20 @@ func prepHome() (home string, restore func(), err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	old := os.Getenv("HOME")
+	oldHome := os.Getenv("HOME")
+	oldProfile := os.Getenv("USERPROFILE")
 	if err := os.Setenv("HOME", home); err != nil {
 		_ = os.RemoveAll(home)
 		return "", nil, err
 	}
+	if err := os.Setenv("USERPROFILE", home); err != nil {
+		_ = os.Setenv("HOME", oldHome)
+		_ = os.RemoveAll(home)
+		return "", nil, err
+	}
 	return home, func() {
-		_ = os.Setenv("HOME", old)
+		_ = os.Setenv("HOME", oldHome)
+		_ = os.Setenv("USERPROFILE", oldProfile)
 		_ = os.RemoveAll(home)
 	}, nil
 }
@@ -354,6 +362,9 @@ func TestUninstall(t *testing.T) {
 }
 
 func TestInstallLegacyShims(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("legacy shell shims require a Unix shell")
+	}
 	type input struct {
 		Now              time.Time
 		RunPRHelp        bool
@@ -643,14 +654,33 @@ func populateFixtureTree(root string) error {
 	_ = os.WriteFile(filepath.Join(root, "skills", "s.md"), []byte("s\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "agents", "a.md"), []byte("a\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "rules", "agent-behavior.mdc"), []byte("rule\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(root, "cmd/toolkit/main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
-	return os.WriteFile(filepath.Join(root, "Makefile"), []byte(`
-.PHONY: cuse db-query toolkit
-cuse db-query toolkit:
-	@mkdir -p $(AI_TOOLKIT_BIN)
-	@printf '#!/bin/sh\nif [ "$$1" = "-version" ]; then echo %s; exit 0; fi\n' "$(VERSION)" > $(AI_TOOLKIT_BIN)/$@
-	@chmod +x $(AI_TOOLKIT_BIN)/$@
-`), 0o644)
+	mainSrc := `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+var version = "dev"
+
+func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "-version" {
+		fmt.Println(version)
+	}
+}
+`
+	for _, name := range managedBinaries {
+		cmdDir := filepath.Join(root, "cmd", name)
+		if err := os.WriteFile(filepath.Join(cmdDir, "main.go"), []byte(mainSrc), 0o644); err != nil {
+			return err
+		}
+		modPath := "fixture/" + strings.ReplaceAll(name, "-", "")
+		mod := "module " + modPath + "\n\ngo 1.22\n"
+		if err := os.WriteFile(filepath.Join(cmdDir, "go.mod"), []byte(mod), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func gitCommitAll(src, msg string) error {
@@ -701,11 +731,6 @@ func copyFixtureRepo(home, name string) (string, error) {
 
 func writeStubBinary(path, version string) error {
 	content := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then echo %s; exit 0; fi\nexit 0\n", version)
-	return os.WriteFile(path, []byte(content), 0o755)
-}
-
-func writeGitDescribeStub(path, srcRoot string) error {
-	content := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then exec git -C %q describe --tags --always; fi\n", srcRoot)
 	return os.WriteFile(path, []byte(content), 0o755)
 }
 
@@ -780,12 +805,8 @@ func fabricateInstalledLayout(home, src, mode string, seed Snapshot) (Snapshot, 
 	} else if err := copyDir(rulesSrc, rulesTarget()); err != nil {
 		return Snapshot{}, err
 	}
-	for _, name := range managedBinaries {
-		dest := filepath.Join(binTarget(), name)
-		_ = os.RemoveAll(dest)
-		if err := writeGitDescribeStub(dest, src); err != nil {
-			return Snapshot{}, err
-		}
+	if err := buildManagedBinaries(src, binTarget(), binVer, io.Discard, io.Discard); err != nil {
+		return Snapshot{}, err
 	}
 
 	if err := installLegacyShims(binTarget(), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), io.Discard); err != nil {

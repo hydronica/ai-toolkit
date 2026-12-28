@@ -75,7 +75,6 @@ download_toolkit_binary() {
   [[ -n "${url}" ]] || die "no release asset ${asset} (publish toolkit via GoReleaser first)"
   mkdir -p "${BIN_TARGET}"
   dest="${BIN_TARGET}/toolkit"
-  [[ "${platform}" != windows_* ]] || dest="${dest}.exe"
   tmp="$(mktemp "${TMPDIR:-/tmp}/toolkit-download.XXXXXX")"
   trap 'rm -f "${tmp}"' RETURN
   echo "Downloading toolkit ${tag} (${asset})..." >&2
@@ -92,6 +91,13 @@ download_toolkit_binary() {
     die "no sha256 tool (shasum or sha256sum) to verify ${asset}"
   fi
   [[ "${sum}" == "${expected}" ]] || die "checksum mismatch for ${asset}"
+  if [[ "${platform}" == windows_* ]]; then
+    rm -f "${dest}.exe"
+    if [[ -f "${dest}" ]]; then
+      rm -f "${dest}.old"
+      mv "${dest}" "${dest}.old"
+    fi
+  fi
   mv "${tmp}" "${dest}"
   chmod +x "${dest}"
   trap - RETURN
@@ -108,6 +114,7 @@ resolve_toolkit() {
     printf '%s' "${installed}"
     return 0
   fi
+  # Legacy installs used toolkit.exe on Windows.
   if [[ -x "${BIN_TARGET}/toolkit.exe" ]]; then
     printf '%s' "${BIN_TARGET}/toolkit.exe"
     return 0

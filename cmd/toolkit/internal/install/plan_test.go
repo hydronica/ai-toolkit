@@ -3,7 +3,6 @@ package install
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -59,7 +58,7 @@ func TestMakePlan(t *testing.T) {
 				return expected{}, err
 			}
 			if in.RepairBin {
-				_ = os.Remove(filepath.Join(binTarget(), "cuse"))
+				_ = os.Remove(managedBinaryPath(binTarget(), "cuse"))
 			}
 		}
 
