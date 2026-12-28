@@ -18,12 +18,13 @@ Organize tools for consumption via the install/uninstall scripts (Cursor integra
 
 ## Installing the repo
 
-Supports 
-- macOS 
-- Linux
-- Windows with [Git Bash](https://git-scm.com/downloads) 
+Supported platforms:
 
-clone and run `install.sh` or 
+- macOS
+- Linux
+- Windows with [Git Bash](https://git-scm.com/downloads)
+
+Clone and run `install.sh`, or:
 
 ```
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/main/install.sh)"
@@ -34,9 +35,9 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/hydronica/ai-toolkit/mai
 - `${HOME}/.cursor/commands/ai-toolkit`
 - `${HOME}/.cursor/skills/ai-toolkit`
 - `${HOME}/.cursor/agents/ai-toolkit`
-- `${HOME}/.cursor/ai-toolkit` — `toolkit` CLI, `cuse`, `db-query`, canonical `rules-source/`, and `catalog.json`. Add that directory to `PATH`; see the post-install hint from `toolkit update`.
+- `${HOME}/.cursor/ai-toolkit` — `toolkit` CLI, `cuse`, `db-query`, canonical `rules-source/`, and `catalog.json`. Binaries use extensionless names on all platforms (release ZIPs on Windows are still `*.exe`; they install as `toolkit`, `cuse`, and `db-query`). Legacy `toolkit.exe` installs are removed on the next download. Add that directory to `PATH`; see the post-install hint from `toolkit update`.
 
-`install.sh` downloads `toolkit` from GitHub releases (when needed) and runs `toolkit update --yes`. Install mode (link vs copy) and the install snapshot live in `~/.cursor/ai-toolkit/catalog.json`. Use `./install.sh --check` (or `toolkit update --dry-run`) for a plan without changes and `toolkit attribution` for CLI/IDE status.
+`install.sh` downloads `toolkit` from GitHub releases (when needed) and runs `toolkit update --yes`. On Windows, the curl bootstrap mirrors the Go installer: it drops stale `toolkit.exe` and renames the previous `toolkit` to `toolkit.old` before replacing it. Install mode (link vs copy) and the install snapshot live in `~/.cursor/ai-toolkit/catalog.json`. Use `./install.sh --check` (or `toolkit update --dry-run`) for a plan without changes and `toolkit attribution` for CLI/IDE status.
 
 **Auto-update:** `catalog.json` includes `"auto_update"` (default `true`). When enabled, most `toolkit` commands (after a six-hour cooldown) run the same check as `toolkit update` in a goroutine and wait for it to finish before exiting. Local clone installs skip updates while the repo has uncommitted changes or is not on the default branch; fix that in your clone and run `toolkit update`. Set `"auto_update": false` to disable, or `AI_TOOLKIT_NO_AUTO_UPDATE=1` for one process.
 

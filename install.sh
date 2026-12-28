@@ -91,6 +91,13 @@ download_toolkit_binary() {
     die "no sha256 tool (shasum or sha256sum) to verify ${asset}"
   fi
   [[ "${sum}" == "${expected}" ]] || die "checksum mismatch for ${asset}"
+  if [[ "${platform}" == windows_* ]]; then
+    rm -f "${dest}.exe"
+    if [[ -f "${dest}" ]]; then
+      rm -f "${dest}.old"
+      mv "${dest}" "${dest}.old"
+    fi
+  fi
   mv "${tmp}" "${dest}"
   chmod +x "${dest}"
   trap - RETURN
