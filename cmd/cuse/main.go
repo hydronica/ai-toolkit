@@ -22,20 +22,11 @@ Usage:
 
 
 Commands:
-  sync     Pull dashboard usage events into cuse.db
+  sync     Pull dashboard usage events into cuse.db 
+			 	[--from YYYY-MM-DD] [--to YYYY-MM-DD] [--csv] [--db path]
   import   Load a local dashboard usage CSV into cuse.db
+			 	<file.csv> [--db path]
 
-Per-model and per-chat spend: run toolkit dashboard (reads this database).
-
-sync — fetch per-event usage from the dashboard API (cookie auth, no Team
-API key), upsert into cuse.db, then recompute chat attributions.
-Incremental sync starts from the last watermark, rewound 15 minutes.
-
-  cuse sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--full] [--csv] [--db path] [--debug]
-  cuse import <file.csv> [--db path]
-
-Chat windows (for associating usage events) come from toolkit hooks:
-  toolkit hooks install | status | uninstall
 
 Default flags:
   -version            Print version and exit
@@ -66,19 +57,20 @@ func run() error {
 			return nil
 		}
 	}
-	if handled, err := dispatchSubcommand(args); handled {
+	globals, args, err := parseGlobalFlags(args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(os.Stderr, rootHelp)
+			return nil
+		}
 		return err
 	}
-
-	flag.Usage = func() { fmt.Fprint(os.Stderr, rootHelp) }
-	showVersion := flag.Bool("version", false, "print version and exit")
-	debug := flag.Bool("debug", false, "print raw API responses")
-	browser := flag.String("browser", "", "browser for login: firefox or chromium (default: first installed)")
-	flag.Parse()
-
-	if *showVersion {
+	if globals.Version {
 		fmt.Println(version)
 		return nil
+	}
+	if handled, err := dispatchSubcommand(args, globals); handled {
+		return err
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -96,7 +88,7 @@ func run() error {
 
 	// First attempt: try with whatever cookie we have (may be empty).
 	if cookie != "" {
-		result, err := fetchUsage(ctx, cookie, *debug)
+		result, err := fetchUsage(ctx, cookie, globals.Debug)
 		if err == nil {
 			persistUsageSnapshot(result, time.Now())
 			fmt.Print(result.Format(time.Now()))
@@ -116,46 +108,16 @@ func run() error {
 		fmt.Fprintln(os.Stderr, "No cookie found — starting browser login...")
 	}
 
-	for attempt := 1; ; attempt++ {
-		session, err := runLogin(ctx, *browser, rejectCookies)
-		if err != nil {
-			return fmt.Errorf("login: %w", err)
-		}
-
-		rawCookie, err := session.WaitForCookie()
-		session.Close()
-		if err != nil {
-			if errors.Is(err, ErrLoginBrowserClosed) {
-				return fmt.Errorf("login cancelled: browser was closed before sign-in completed")
-			}
-			return fmt.Errorf("login: %w", err)
-		}
-
-		result, err := fetchUsage(ctx, rawCookie, *debug)
-		if err != nil && errors.Is(err, ErrAuthFailed) {
-			rejectCookies = appendRejectCookie(rejectCookies, rawCookie)
-			if attempt >= maxLoginAttempts {
-				return fmt.Errorf("login: Cursor rejected the sign-in token; it was not saved. Log out and back in at cursor.com, then run cuse again: %w", err)
-			}
-			fmt.Fprintln(os.Stderr, "Cursor rejected that sign-in token — opening the browser again; log out and back in at cursor.com to get a fresh token...")
-			continue
-		}
-
-		// Persist only a token that passed validation, or one whose failure
-		// was not auth (e.g. network), so a transient error does not force
-		// another browser login. Auth failures never reach this save.
-		if err := writeEnvKey(envPath, "CURSOR_COOKIE", rawCookie); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not save cookie to %s: %v\n", envPath, err)
-		} else {
-			fmt.Printf("Cookie saved to %s\n", envPath)
-		}
-		if err != nil {
-			return fmt.Errorf("fetching usage after login: %w", err)
-		}
-		persistUsageSnapshot(result, time.Now())
-		fmt.Print(result.Format(time.Now()))
-		return nil
+	validate := func(ctx context.Context, cookie string) (*UsageResult, error) {
+		return fetchUsage(ctx, cookie, globals.Debug)
 	}
+	_, result, err := loginAndValidateCookie(ctx, globals.Browser, validate, envPath, rejectCookies)
+	if err != nil {
+		return err
+	}
+	persistUsageSnapshot(result, time.Now())
+	fmt.Print(result.Format(time.Now()))
+	return nil
 }
 
 // resolveEnvPath returns the path to .env in the same directory as the executable.

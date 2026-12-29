@@ -58,18 +58,17 @@ toolkit hooks uninstall
 
 ### Sync and import
 
-`cuse sync` pulls per-event usage from the Cursor dashboard API (cookie auth, no Team API key) into `~/.cursor/ai-toolkit/cuse.db`, then associates events to hook-captured chats by overlapping conversation time. Events that do not fall in exactly one chat stay unattributed. Incremental sync starts from the last stored watermark, rewound by 15 minutes so delayed billing rows still appear.
+`cuse sync` pulls per-event usage from the Cursor dashboard API (cookie auth, no Team API key) into `~/.cursor/ai-toolkit/cuse.db`, refreshes the billing usage snapshot (period and Auto/API percents) in the same database, then associates events to hook-captured chats by overlapping conversation time. Events that do not fall in exactly one chat stay unattributed. Incremental sync starts from the last stored watermark, rewound by 15 minutes so delayed billing rows still appear.
 
 ```bash
-cuse sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--full] [--csv] [--db path] [--debug]
+cuse [-debug] sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--csv] [--db path]
 ```
 
-- `--from YYYY-MM-DD` — Start of the fetch window. Default: the stored watermark, or all time when `--full` is set and `--from` is omitted.
+- `-debug` — Global flag (before `sync`). Print raw API responses.
+- `--from YYYY-MM-DD` — Start of the fetch window. Default: stored watermark minus 15 minutes, or all time on first sync when omitted.
 - `--to YYYY-MM-DD` — End of the fetch window. Default: now.
-- `--full` — Ignore the watermark and sync from `--from` or all time.
 - `--csv` — Download the dashboard CSV export instead of the filtered events API.
 - `--db path` — SQLite path. Default: `CUSE_DB` or `~/.cursor/ai-toolkit/cuse.db`.
-- `--debug` — Print API debug output.
 
 `cuse import` loads a local dashboard CSV the same way, without calling the API.
 
@@ -85,7 +84,7 @@ After `cuse sync`, open the local dashboard:
 toolkit dashboard
 ```
 
-The command prints a URL (default `http://127.0.0.1:8765/`; set `dashboard_port` in `~/.cursor/ai-toolkit/catalog.json` to change it). The controls row shows the last billing snapshot (period, time remaining, SpaceXSI / Auto %, External / API %) after you run `cuse` or `cuse sync`. **Run cuse** and **Run cuse sync** in the controls run the installed `cuse` binary in the background. The `since` query param on that page and on `/api/summary` selects the window (`period`, `last-period`, `month`, `last-month`, `7d`, `30d`, `90d`). Billing-period filters use the cycle dates stored by `cuse sync`. Install `toolkit hooks` for per-chat attribution.
+The command prints a URL (default `http://127.0.0.1:8765/`; set `dashboard_port` in `~/.cursor/ai-toolkit/catalog.json` to change it). The controls row shows the last billing snapshot (period, time remaining, SpaceXSI / Auto %, External / API %) after `cuse sync`. The **Update** control (sync icon, top right) runs `cuse sync` in the background to refresh events and usage percents. The `since` query param on that page and on `/api/summary` selects the window (`period`, `last-period`, `month`, `last-month`, `7d`, `30d`, `90d`). Billing-period filters use the cycle dates stored by `cuse sync`. Install `toolkit hooks` for per-chat attribution.
 
 ### Environment
 

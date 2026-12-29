@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -234,6 +235,168 @@ func TestFirefoxSessionUsesExistingLogin(t *testing.T) {
 	}
 	if got != "existing-session-token" {
 		t.Fatalf("WaitForCookie() = %q, want existing-session-token", got)
+	}
+}
+
+// writeFirefoxProfileCookie creates a minimal Firefox profile under home
+// holding token as the WorkosCursorSessionToken cookie (no cookie row when
+// token is empty).
+func writeFirefoxProfileCookie(home, token string) error {
+	var base, ini string
+	switch runtime.GOOS {
+	case "darwin":
+		base = filepath.Join(home, "Library", "Application Support", "Firefox")
+		ini = "[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/test.default\nDefault=1\n"
+	default:
+		base = filepath.Join(home, ".mozilla", "firefox")
+		ini = "[Profile0]\nName=default\nIsRelative=1\nPath=profiles/test.default\nDefault=1\n"
+	}
+	profileRel := "Profiles/test.default"
+	if runtime.GOOS != "darwin" {
+		profileRel = "profiles/test.default"
+	}
+	profileDir := filepath.Join(base, profileRel)
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(base, "profiles.ini"), []byte(ini), 0o600); err != nil {
+		return err
+	}
+	if token == "" {
+		return nil
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(profileDir, "cookies.sqlite")))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE moz_cookies (
+		id INTEGER PRIMARY KEY,
+		name TEXT,
+		value TEXT,
+		host TEXT,
+		path TEXT
+	)`); err != nil {
+		return err
+	}
+	_, err = db.Exec(
+		`INSERT INTO moz_cookies (name, value, host, path) VALUES (?, ?, ?, ?)`,
+		cookieName, token, ".cursor.com", "/",
+	)
+	return err
+}
+
+func TestHarvestStoredFirefoxCookie(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses HOME profile layouts")
+	}
+	jwt := func(exp int64) string {
+		enc := base64.RawURLEncoding
+		header := enc.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+		payload := enc.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, exp)))
+		return header + "." + payload + ".sig"
+	}
+	type input struct {
+		token  string
+		reject []string
+	}
+	fn := func(in input) (string, error) {
+		home, err := os.MkdirTemp("", "cuse-home-*")
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(home)
+		if err := writeFirefoxProfileCookie(home, in.token); err != nil {
+			return "", err
+		}
+
+		prevHome, hadHome := os.LookupEnv("HOME")
+		if err := os.Setenv("HOME", home); err != nil {
+			return "", err
+		}
+		defer func() {
+			if hadHome {
+				_ = os.Setenv("HOME", prevHome)
+			} else {
+				_ = os.Unsetenv("HOME")
+			}
+		}()
+		return harvestStoredFirefoxCookie(in.reject), nil
+	}
+	cases := trial.Cases[input, string]{
+		"returns stored token": {
+			Input:    input{token: "stored-token"},
+			Expected: "stored-token",
+		},
+		"skips rejected token": {
+			Input:    input{token: "stored-token", reject: []string{"stored-token"}},
+			Expected: "",
+		},
+		"skips expired JWT": {
+			Input:    input{token: "user123%3A" + jwt(time.Now().Add(-time.Hour).Unix())},
+			Expected: "",
+		},
+		"no stored cookie": {
+			Input:    input{},
+			Expected: "",
+		},
+	}
+	trial.New(fn, cases).SubTest(t)
+}
+
+func TestLoginAndValidateCookieUsesStoredFirefoxToken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses HOME profile layouts")
+	}
+	home := t.TempDir()
+	if err := writeFirefoxProfileCookie(home, "stored-token"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	envPath := filepath.Join(t.TempDir(), ".env")
+	validate := func(_ context.Context, cookie string) (*UsageResult, error) {
+		if cookie != "stored-token" {
+			t.Errorf("validate cookie = %q, want stored-token", cookie)
+			return nil, ErrAuthFailed
+		}
+		return &UsageResult{}, nil
+	}
+	cookie, result, err := loginAndValidateCookie(context.Background(), "", validate, envPath, nil)
+	if err != nil {
+		t.Fatalf("loginAndValidateCookie: %v", err)
+	}
+	if cookie != "stored-token" || result == nil {
+		t.Fatalf("cookie/result = %q/%v, want stored-token/non-nil", cookie, result)
+	}
+	saved, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatalf("reading saved env: %v", err)
+	}
+	if !strings.Contains(string(saved), "stored-token") {
+		t.Fatalf("saved env = %q, want stored token", saved)
+	}
+
+	// An expired stored token is not harvested; login falls back to the
+	// browser, which fails here because no Firefox is installed.
+	home2 := t.TempDir()
+	enc := base64.RawURLEncoding
+	payload := enc.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(-time.Hour).Unix())))
+	expired := enc.EncodeToString([]byte(`{"alg":"none"}`)) + "." + payload + ".sig"
+	if err := writeFirefoxProfileCookie(home2, expired); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home2)
+	origFindFirefox := loginFindFirefox
+	defer func() { loginFindFirefox = origFindFirefox }()
+	loginFindFirefox = func() string { return "" }
+
+	envPath2 := filepath.Join(t.TempDir(), ".env")
+	if _, _, err := loginAndValidateCookie(context.Background(), "firefox", validate, envPath2, nil); err == nil || !strings.Contains(err.Error(), "Firefox not found") {
+		t.Fatalf("expired stored token: got %v, want Firefox not found fallback error", err)
+	}
+	if _, err := os.Stat(envPath2); !os.IsNotExist(err) {
+		t.Fatalf("env file must not be created for a rejected login, stat err = %v", err)
 	}
 }
 

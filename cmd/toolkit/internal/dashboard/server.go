@@ -169,10 +169,11 @@ func (h *handler) serveCuseStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := strings.TrimSpace(req.Action)
-	if action != "usage" && action != "sync" {
-		writeJSON(w, http.StatusBadRequest, cuseStartResponse{Error: `action must be "usage" or "sync"`})
+	if action != "sync" && action != "update" {
+		writeJSON(w, http.StatusBadRequest, cuseStartResponse{Error: `action must be "sync" or "update"`})
 		return
 	}
+	action = "sync"
 	cusePath, err := h.resolveCuseBinary()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, cuseStartResponse{Error: err.Error()})
@@ -195,7 +196,7 @@ func (h *handler) serveCuseStart(w http.ResponseWriter, r *http.Request) {
 	}
 	h.jobMu.Unlock()
 
-	go h.runCuseJob(action, cusePath)
+	go h.runCuseJob(cusePath)
 
 	writeJSON(w, http.StatusAccepted, cuseStartResponse{Job: h.snapshotJob()})
 }
@@ -210,15 +211,11 @@ func (h *handler) snapshotJob() cuseJobView {
 	return h.job
 }
 
-func (h *handler) runCuseJob(action, cusePath string) {
-	timeout := 4 * time.Minute
-	args := []string{}
-	if action == "sync" {
-		timeout = 10 * time.Minute
-		args = []string{"sync"}
-		if h.dbPath != "" {
-			args = append(args, "--db", h.dbPath)
-		}
+func (h *handler) runCuseJob(cusePath string) {
+	timeout := 10 * time.Minute
+	args := []string{"sync"}
+	if h.dbPath != "" {
+		args = append(args, "--db", h.dbPath)
 	}
 	ctx, cancel := context.WithTimeout(h.baseCtx, timeout)
 	defer cancel()

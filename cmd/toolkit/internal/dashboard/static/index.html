@@ -10,7 +10,13 @@
     h1 { font-size: 1.25rem; font-weight: 600; }
     h2 { font-size: 1.05rem; font-weight: 600; margin: 0; }
     h3 { font-size: 0.9rem; font-weight: 600; margin: 1rem 0 0.4rem; }
-    .controls { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 1rem 0; padding: 0.75rem; background: #f4f4f5; border-radius: 8px; }
+    .controls { position: relative; display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 1rem 0; padding: 0.75rem 2.75rem 0.75rem 0.75rem; background: #f4f4f5; border-radius: 8px; }
+    .btn-update { position: absolute; top: 0.65rem; right: 0.65rem; display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; padding: 0; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; color: #3f3f46; }
+    .btn-update:hover:not(:disabled) { background: #fafafa; border-color: #a1a1aa; color: #18181b; }
+    .btn-update:disabled { opacity: 0.65; cursor: wait; }
+    .btn-update.is-running .icon-sync { animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .icon-sync { width: 1.15rem; height: 1.15rem; }
     label { display: flex; flex-direction: column; font-size: 0.8rem; gap: 0.2rem; }
     input, select, button { font: inherit; padding: 0.35rem 0.5rem; }
     button { cursor: pointer; }
@@ -34,12 +40,19 @@
     .billing { display: flex; flex-wrap: wrap; gap: 0.55rem 1.25rem; align-items: end; font-size: 0.85rem; }
     .billing .item { display: flex; flex-direction: column; gap: 0.15rem; }
     .billing .item .label { font-size: 0.75rem; color: #52525b; }
-    .billing-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
   </style>
 </head>
 <body>
   <h1>Cursor Usage</h1>
   <div class="controls">
+    <button type="button" id="btn-cuse-update" class="btn-update" title="Update usage data" aria-label="Update usage data">
+      <svg class="icon-sync" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+        <path d="M3 3v5h5"/>
+        <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+        <path d="M16 16h5v5"/>
+      </svg>
+    </button>
     <label>Since
       <select id="since">
         <option value="period" selected>Current Billing Period</option>
@@ -58,11 +71,7 @@
       </select>
     </label>
     <div class="billing" id="billing"></div>
-    <div class="billing-actions">
-      <button type="button" id="btn-cuse-usage">Run cuse</button>
-      <button type="button" id="btn-cuse-sync">Run cuse sync</button>
-      <span id="cuse-status" class="muted" role="status"></span>
-    </div>
+    <span id="cuse-status" class="muted" role="status" style="width:100%;font-size:0.8rem;"></span>
   </div>
   <div id="err" class="error" style="display:none"></div>
   <div class="panel">
@@ -183,7 +192,7 @@
         html += `<div class="item"><span class="label">Billing period</span><span>${esc(fmtPeriodMs(b.period_start_ms))} → ${esc(fmtPeriodMs(b.period_end_ms))}</span></div>`;
         html += `<div class="item"><span class="label">Time remaining</span><span>${esc(formatTimeRemaining(b.period_end_ms))}</span></div>`;
       } else {
-        html += `<div class="item"><span class="label">Billing period</span><span class="muted">Unavailable — run cuse sync</span></div>`;
+        html += `<div class="item"><span class="label">Billing period</span><span class="muted">Unavailable — use Update</span></div>`;
       }
       const hasPct = b.auto_percent != null || b.api_percent != null;
       html += `<div class="item"><span class="label" title="Auto (from cuse)">SpaceXSI</span><span>${esc(fmtUsagePct(b.auto_percent))}</span></div>`;
@@ -191,7 +200,7 @@
       if (b.fetched_at_ms) {
         html += `<div class="item"><span class="label">Fetched</span><span class="muted">${esc(fmtWhen(b.fetched_at_ms))}</span></div>`;
       } else if (hasPeriod && !hasPct) {
-        html += `<div class="item wide"><span class="muted">Usage percents unavailable — run cuse or cuse sync</span></div>`;
+        html += `<div class="item wide"><span class="muted">Usage percents unavailable — use Update</span></div>`;
       }
       root.innerHTML = html;
     }
@@ -208,19 +217,18 @@
       throw new Error('Timed out waiting for cuse');
     }
 
-    async function startCuseJob(action) {
-      const btnUsage = $('btn-cuse-usage');
-      const btnSync = $('btn-cuse-sync');
+    async function startCuseUpdate() {
+      const btn = $('btn-cuse-update');
       const statusEl = $('cuse-status');
-      btnUsage.disabled = true;
-      btnSync.disabled = true;
+      btn.disabled = true;
+      btn.classList.add('is-running');
       $('err').style.display = 'none';
-      statusEl.textContent = action === 'sync' ? 'Running cuse sync…' : 'Running cuse…';
+      statusEl.textContent = 'Updating usage data…';
       try {
         const res = await fetch('/api/cuse', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...dashboardFetchHeaders },
-          body: JSON.stringify({ action }),
+          body: JSON.stringify({ action: 'sync' }),
         });
         const data = await res.json();
         if (res.status === 503 || res.status === 403 || res.status === 400) {
@@ -228,10 +236,10 @@
         }
         const job = await pollCuseUntilDone();
         if (job.status === 'succeeded') {
-          statusEl.textContent = action === 'sync' ? 'cuse sync finished' : 'cuse finished';
+          statusEl.textContent = 'Update finished';
           await refresh(formParams());
         } else {
-          const msg = job.error || 'cuse failed';
+          const msg = job.error || 'Update failed';
           const tail = job.output ? `\n${job.output}` : '';
           $('err').textContent = msg + tail;
           $('err').style.display = '';
@@ -242,8 +250,8 @@
         $('err').style.display = '';
         statusEl.textContent = '';
       } finally {
-        btnUsage.disabled = false;
-        btnSync.disabled = false;
+        btn.disabled = false;
+        btn.classList.remove('is-running');
       }
     }
 
@@ -431,8 +439,7 @@
       writeParams(params);
       await refresh(params);
     }
-    $('btn-cuse-usage').addEventListener('click', () => { startCuseJob('usage'); });
-    $('btn-cuse-sync').addEventListener('click', () => { startCuseJob('sync'); });
+    $('btn-cuse-update').addEventListener('click', () => { startCuseUpdate(); });
     sinceEl.addEventListener('change', () => { applyFilters(); });
     groupEl.addEventListener('change', () => {
       const params = formParams();

@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/hydronica/trial"
@@ -10,7 +11,7 @@ import (
 
 func TestDispatchMovedReportCommands(t *testing.T) {
 	fn := func(cmd string) (string, error) {
-		handled, err := dispatchSubcommand([]string{cmd})
+		handled, err := dispatchSubcommand([]string{cmd}, globalFlags{})
 		if !handled {
 			return "", nil
 		}
@@ -36,4 +37,62 @@ func TestDispatchMovedReportCommands(t *testing.T) {
 		return got == want, cmp.Diff(got, want)
 	}
 	trial.New(fn, cases).Comparer(cmpFn).SubTest(t)
+}
+
+func TestParseSyncRange(t *testing.T) {
+	june1, _ := time.Parse("2006-01-02", "2025-06-01")
+	june2End := func() time.Time {
+		t, _ := time.Parse("2006-01-02", "2025-06-02")
+		return t.Add(24*time.Hour - time.Millisecond)
+	}()
+	type expect struct {
+		Start int64
+		End   int64
+	}
+	fn := func(in struct {
+		From       string
+		To         string
+		Watermark  int64
+		HasWM      bool
+	}) (expect, error) {
+		start, end, err := parseSyncRange(in.From, in.To, in.Watermark, in.HasWM)
+		if err != nil {
+			return expect{}, err
+		}
+		return expect{Start: start, End: end}, nil
+	}
+	cases := trial.Cases[struct {
+		From      string
+		To        string
+		Watermark int64
+		HasWM     bool
+	}, expect]{
+		"explicit from to": {
+			Input: struct {
+				From      string
+				To        string
+				Watermark int64
+				HasWM     bool
+			}{From: "2025-06-01", To: "2025-06-02"},
+			Expected: expect{Start: june1.UnixMilli(), End: june2End.UnixMilli()},
+		},
+		"watermark overlap": {
+			Input: struct {
+				From      string
+				To        string
+				Watermark int64
+				HasWM     bool
+			}{Watermark: 1_000_000, HasWM: true},
+			Expected: expect{Start: 1_000_000 - syncOverlapMs},
+		},
+	}
+	cmpEnd := func(actual, expected interface{}) (bool, string) {
+		got := actual.(expect)
+		want := expected.(expect)
+		if want.End == 0 {
+			want.End = got.End
+		}
+		return cmp.Equal(got, want), cmp.Diff(got, want)
+	}
+	trial.New(fn, cases).Comparer(cmpEnd).SubTest(t)
 }

@@ -24,8 +24,8 @@ Serves a local usage dashboard from ~/.cursor/ai-toolkit/cuse.db
 to open a browser. The since query param on / and /api/summary selects
 the window: period, last-period, month, last-month, 7d, 30d, or 90d.
 
-The controls row shows the last cuse billing snapshot after cuse or
-cuse sync. Run cuse sync to pull billing events. Run toolkit hooks
+The controls row shows the last billing snapshot from cuse sync. Use
+Update (sync icon) to refresh events and usage percents. Run toolkit hooks
 install for per-chat attribution.
 `
 

@@ -2,6 +2,7 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -34,22 +35,22 @@ type Client struct {
 
 // filteredResponse is POST /api/dashboard/get-filtered-usage-events.
 type filteredResponse struct {
-	TotalUsageEventsCount int                      `json:"totalUsageEventsCount"`
-	UsageEventsDisplay    []usageEventDisplay      `json:"usageEventsDisplay"`
-	Error                 string                   `json:"error"`
+	TotalUsageEventsCount int                 `json:"totalUsageEventsCount"`
+	UsageEventsDisplay    []usageEventDisplay `json:"usageEventsDisplay"`
+	Error                 string              `json:"error"`
 }
 
 type usageEventDisplay struct {
-	Timestamp       string      `json:"timestamp"`
-	Model           string      `json:"model"`
-	Kind            string      `json:"kind"`
-	RequestsCosts   float64     `json:"requestsCosts"`
-	IsTokenBasedCall bool       `json:"isTokenBasedCall"`
-	IsChargeable    bool        `json:"isChargeable"`
-	IsHeadless      bool        `json:"isHeadless"`
-	CursorTokenFee  float64     `json:"cursorTokenFee"`
-	ChargedCents    float64     `json:"chargedCents"`
-	TokenUsage      *tokenUsage `json:"tokenUsage"`
+	Timestamp        string      `json:"timestamp"`
+	Model            string      `json:"model"`
+	Kind             string      `json:"kind"`
+	RequestsCosts    float64     `json:"requestsCosts"`
+	IsTokenBasedCall bool        `json:"isTokenBasedCall"`
+	IsChargeable     bool        `json:"isChargeable"`
+	IsHeadless       bool        `json:"isHeadless"`
+	CursorTokenFee   float64     `json:"cursorTokenFee"`
+	ChargedCents     float64     `json:"chargedCents"`
+	TokenUsage       *tokenUsage `json:"tokenUsage"`
 }
 
 type tokenUsage struct {
@@ -112,6 +113,9 @@ func (c *Client) FetchFilteredPage(ctx context.Context, cookie string, startMs, 
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return filteredResponse{}, fmt.Errorf("HTTP 401: %w", ErrAuthFailed)
+	}
+	if isHTMLResponse(resp, data) {
+		return filteredResponse{}, fmt.Errorf("unexpected HTML response (status %d, content-type %q): %w", resp.StatusCode, resp.Header.Get("Content-Type"), ErrAuthFailed)
 	}
 	var out filteredResponse
 	if err := json.Unmarshal(data, &out); err != nil {
@@ -216,7 +220,23 @@ func (c *Client) FetchUsageCSV(ctx context.Context, cookie string) ([]store.Usag
 	if err != nil {
 		return nil, err
 	}
+	if isHTMLResponse(resp, data) {
+		return nil, fmt.Errorf("unexpected HTML response (status %d, content-type %q): %w", resp.StatusCode, resp.Header.Get("Content-Type"), ErrAuthFailed)
+	}
 	return ParseUsageCSV(strings.NewReader(string(data)))
+}
+
+// isHTMLResponse reports whether an API response is an HTML page (login
+// page or bot challenge) instead of the expected payload. These dashboard
+// routes answer a dead session token with a 200 HTML app page, not a 401,
+// so HTML must surface as an auth failure: for the CSV export it would
+// otherwise parse as a silent zero-row result.
+func isHTMLResponse(resp *http.Response, body []byte) bool {
+	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		return true
+	}
+	trimmed := bytes.TrimSpace(body)
+	return len(trimmed) > 0 && trimmed[0] == '<'
 }
 
 // ParseUsageCSV parses dashboard CSV by header names.

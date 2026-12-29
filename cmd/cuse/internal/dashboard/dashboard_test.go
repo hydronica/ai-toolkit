@@ -49,6 +49,22 @@ func TestFetchFilteredPage401(t *testing.T) {
 	if !errors.Is(err, ErrAuthFailed) {
 		t.Fatalf("got %v", err)
 	}
+
+	// A dead token gets a 200 HTML app page from the dashboard routes, not
+	// a 401. Both endpoints must report that as an auth failure; the CSV
+	// export must not silently parse the page as zero rows.
+	htmlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<!doctype html><html><body>login</body></html>"))
+	}))
+	defer htmlSrv.Close()
+	c = &Client{BaseURL: htmlSrv.URL}
+	if _, err := c.FetchFilteredPage(context.Background(), "x", 0, 0, 1, 10); !errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("filtered HTML response: got %v, want ErrAuthFailed", err)
+	}
+	if _, err := c.FetchUsageCSV(context.Background(), "x"); !errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("CSV HTML response: got %v, want ErrAuthFailed", err)
+	}
 }
 
 func TestChargedCentsFallback(t *testing.T) {

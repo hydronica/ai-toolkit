@@ -383,7 +383,7 @@ func TestCuseJobEndpoints(t *testing.T) {
 		return rec
 	}
 
-	noHdr := httptest.NewRequest(http.MethodPost, "/api/cuse", strings.NewReader(`{"action":"usage"}`))
+	noHdr := httptest.NewRequest(http.MethodPost, "/api/cuse", strings.NewReader(`{"action":"sync"}`))
 	noHdr.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, noHdr)
@@ -393,7 +393,10 @@ func TestCuseJobEndpoints(t *testing.T) {
 	if post(handler, "nope").Code != http.StatusBadRequest {
 		t.Fatal("bad action")
 	}
-	if post(handler, "usage").Code != http.StatusAccepted {
+	if post(handler, "usage").Code != http.StatusBadRequest {
+		t.Fatal("usage action removed")
+	}
+	if post(handler, "sync").Code != http.StatusAccepted {
 		t.Fatal("expected accepted")
 	}
 	if post(handler, "sync").Code != http.StatusConflict {
@@ -404,8 +407,8 @@ func TestCuseJobEndpoints(t *testing.T) {
 	if job.Output != "ok-output" {
 		t.Fatalf("output %q", job.Output)
 	}
-	if len(gotArgs) != 0 {
-		t.Fatalf("usage args %v", gotArgs)
+	if len(gotArgs) < 1 || gotArgs[0] != "sync" {
+		t.Fatalf("sync args %v", gotArgs)
 	}
 
 	gotArgs = nil

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/hydronica/ai-toolkit/cmd/cuse/internal/correlate"
@@ -17,7 +16,7 @@ import (
 
 const syncOverlapMs = 15 * 60 * 1000
 
-func dispatchSubcommand(args []string) (bool, error) {
+func dispatchSubcommand(args []string, globals globalFlags) (bool, error) {
 	if len(args) == 0 {
 		return false, nil
 	}
@@ -32,7 +31,7 @@ func dispatchSubcommand(args []string) (bool, error) {
 	case "models", "chats", "chat":
 		return true, fmt.Errorf("%s moved to toolkit; run: toolkit dashboard", args[0])
 	case "sync":
-		return true, runSyncCmd(args[1:])
+		return true, runSyncCmd(args[1:], globals)
 	case "import":
 		return true, runImportCmd(args[1:])
 	default:
@@ -40,30 +39,29 @@ func dispatchSubcommand(args []string) (bool, error) {
 	}
 }
 
-func runSyncCmd(args []string) error {
+func runSyncCmd(args []string, globals globalFlags) error {
 	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() {
 		fmt.Fprint(os.Stderr, `cuse sync — pull dashboard usage events into cuse.db
 
-Fetches per-event usage (cookie auth, no Team API key), upserts rows, and
-recomputes chat attributions. Incremental sync starts from the last watermark,
-rewound 15 minutes. Use -full to ignore the watermark.
+Fetches per-event usage (cookie auth, no Team API key), upserts rows,
+refreshes the billing usage snapshot in the database, and recomputes chat
+attributions. Incremental sync starts from the last watermark, rewound
+15 minutes when --from is omitted.
 
 Usage:
-  cuse sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--full] [--csv] [--db path] [--debug]
+  cuse [-debug] sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--csv] [--db path]
 
 `)
 		fs.PrintDefaults()
 	}
 	var dbPath, fromStr, toStr string
-	var full, useCSV, debug bool
+	var useCSV bool
 	fs.StringVar(&dbPath, "db", "", "sqlite database path")
 	fs.StringVar(&fromStr, "from", "", "start date YYYY-MM-DD")
 	fs.StringVar(&toStr, "to", "", "end date YYYY-MM-DD")
-	fs.BoolVar(&full, "full", false, "ignore watermark and sync from --from or all time")
 	fs.BoolVar(&useCSV, "csv", false, "download CSV export instead of filtered events API")
-	fs.BoolVar(&debug, "debug", false, "print API debug")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -71,7 +69,7 @@ Usage:
 		return err
 	}
 	ctx := context.Background()
-	cookie, err := ensureCookie(ctx, "", debug)
+	cookie, err := ensureCookie(ctx, globals.Browser, globals.Debug)
 	if err != nil {
 		return err
 	}
@@ -83,21 +81,19 @@ Usage:
 		return err
 	}
 	defer st.Close()
-	startMs, endMs, err := parseRange(fromStr, toStr, 0, 0)
+	var watermarkMs int64
+	hasWatermark := false
+	if wm, ok, _ := st.GetSyncState("watermark_ms"); ok && wm != "" {
+		if v, err := strconv.ParseInt(wm, 10, 64); err == nil {
+			watermarkMs = v
+			hasWatermark = true
+		}
+	}
+	startMs, endMs, err := parseSyncRange(fromStr, toStr, watermarkMs, hasWatermark)
 	if err != nil {
 		return err
 	}
-	if !full {
-		if wm, ok, _ := st.GetSyncState("watermark_ms"); ok && wm != "" {
-			if v, err := strconv.ParseInt(wm, 10, 64); err == nil && startMs == 0 {
-				startMs = v - syncOverlapMs
-				if startMs < 0 {
-					startMs = 0
-				}
-			}
-		}
-	}
-	client := &dashboard.Client{Debug: debug}
+	client := &dashboard.Client{Debug: globals.Debug}
 	var events []store.UsageEvent
 	if useCSV {
 		events, err = client.FetchUsageCSV(ctx, cookie)
@@ -130,8 +126,12 @@ Usage:
 	if maxTs > 0 {
 		_ = st.SetSyncState("watermark_ms", fmt.Sprintf("%d", maxTs))
 	}
-	if result, usageErr := fetchUsage(ctx, cookie, debug); usageErr == nil {
-		_ = saveUsageSnapshotToStore(st, result, time.Now())
+	result, err := fetchUsage(ctx, cookie, globals.Debug)
+	if err != nil {
+		return fmt.Errorf("fetch usage summary: %w", err)
+	}
+	if err := saveUsageSnapshotToStore(st, result, time.Now()); err != nil {
+		return fmt.Errorf("save usage snapshot: %w", err)
 	}
 	if err := correlate.Run(st, correlate.DefaultOptions()); err != nil {
 		return err
@@ -186,6 +186,7 @@ func ensureCookie(ctx context.Context, browser string, debug bool) (string, erro
 		return "", err
 	}
 	cookie := os.Getenv("CURSOR_COOKIE")
+	var rejectCookies []string
 	if cookie != "" {
 		_, usageErr := fetchUsage(ctx, cookie, debug)
 		if usageErr == nil {
@@ -194,18 +195,21 @@ func ensureCookie(ctx context.Context, browser string, debug bool) (string, erro
 		if !errors.Is(usageErr, ErrAuthFailed) {
 			return "", usageErr
 		}
+		rejectCookies = appendRejectCookie(rejectCookies, cookie)
+		// Delete the known-bad token now, before login, so a cancelled or
+		// timed-out login does not leave it to be retried on the next run.
+		if err := removeEnvKey(envPath, "CURSOR_COOKIE"); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not remove invalid cookie from %s: %v\n", envPath, err)
+		}
 	}
-	session, err := runLogin(ctx, browser, nil)
+	validate := func(ctx context.Context, cookie string) (*UsageResult, error) {
+		return fetchUsage(ctx, cookie, debug)
+	}
+	cookie, _, err := loginAndValidateCookie(ctx, browser, validate, envPath, rejectCookies)
 	if err != nil {
 		return "", err
 	}
-	rawCookie, err := session.WaitForCookie()
-	session.Close()
-	if err != nil {
-		return "", err
-	}
-	_ = writeEnvKey(envPath, "CURSOR_COOKIE", rawCookie)
-	return rawCookie, nil
+	return cookie, nil
 }
 
 func saveUsageSnapshotToStore(st *store.Store, result *UsageResult, fetchedAt time.Time) error {
@@ -239,36 +243,32 @@ func persistUsageSnapshot(result *UsageResult, fetchedAt time.Time) {
 	}
 }
 
-func parseRange(since, until string, periodStart, periodEnd int64) (startMs, endMs int64, err error) {
+// parseSyncRange returns millisecond bounds for sync. When fromStr is empty,
+// start is the watermark minus syncOverlapMs, or zero when no watermark exists.
+func parseSyncRange(fromStr, toStr string, watermarkMs int64, hasWatermark bool) (startMs, endMs int64, err error) {
 	now := time.Now()
 	endMs = now.UnixMilli()
-	if until != "" {
-		t, err := time.Parse("2006-01-02", until)
+	if toStr != "" {
+		t, err := time.Parse("2006-01-02", toStr)
 		if err != nil {
-			return 0, 0, fmt.Errorf("parse --until: %w", err)
+			return 0, 0, fmt.Errorf("parse --to: %w", err)
 		}
 		endMs = t.Add(24*time.Hour - time.Millisecond).UnixMilli()
 	}
-	switch {
-	case since == "" || since == "30d":
-		startMs = now.Add(-30 * 24 * time.Hour).UnixMilli()
-	case since == "7d":
-		startMs = now.Add(-7 * 24 * time.Hour).UnixMilli()
-	case strings.EqualFold(since, "period"):
-		if periodStart == 0 {
-			startMs = now.Add(-30 * 24 * time.Hour).UnixMilli()
-		} else {
-			startMs = periodStart
-		}
-		if periodEnd > 0 && until == "" {
-			endMs = periodEnd
-		}
-	default:
-		t, err := time.Parse("2006-01-02", since)
+	if fromStr != "" {
+		t, err := time.Parse("2006-01-02", fromStr)
 		if err != nil {
-			return 0, 0, fmt.Errorf("parse --since: %w", err)
+			return 0, 0, fmt.Errorf("parse --from: %w", err)
 		}
 		startMs = t.UnixMilli()
+		return startMs, endMs, nil
+	}
+	startMs = 0
+	if hasWatermark {
+		startMs = watermarkMs - syncOverlapMs
+		if startMs < 0 {
+			startMs = 0
+		}
 	}
 	return startMs, endMs, nil
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -79,6 +80,92 @@ func (s *loginSession) Close() {
 // known-bad token does not end login before sign-in completes.
 func (s *loginSession) WaitForCookie() (string, error) {
 	return waitForLoginCookie(s.ctx, s.readCookie, s.rejectCookies)
+}
+
+// harvestStoredFirefoxCookie returns the Firefox profile's current session
+// token when it is neither rejected nor expired, without opening a browser.
+// The browser session rotates its token on page loads, so a profile token
+// harvested here is often fresher than the snapshot saved in .env. It
+// returns "" when no usable token is stored (no Firefox profile, or only a
+// stale one); callers fall back to interactive browser login. Chromium
+// profile cookies are encrypted at rest, so they cannot be harvested
+// without launching the browser.
+func harvestStoredFirefoxCookie(rejectCookies []string) string {
+	cookiesPath, err := firefoxCookiesPath()
+	if err != nil {
+		return ""
+	}
+	cookie, err := readFirefoxCookie(cookiesPath)
+	if err != nil || isRejectedLoginCookie(cookie, rejectCookies) {
+		return ""
+	}
+	return cookie
+}
+
+// loginAndValidateCookie obtains a Cursor session token, validates it with
+// validate, and only then persists it to envPath. It first tries the token
+// already stored in the Firefox profile (no browser window); if that token
+// is missing or rejected it falls back to interactive browser login,
+// retrying once with a fresh sign-in when Cursor rejects a harvested
+// token. A token Cursor rejects is never saved. validate is fetchUsage in
+// production. Both the bare `cuse` flow and `ensureCookie` use this helper
+// so the two flows cannot diverge again.
+func loginAndValidateCookie(ctx context.Context, browser string, validate func(context.Context, string) (*UsageResult, error), envPath string, rejectCookies []string) (string, *UsageResult, error) {
+	saveCookie := func(cookie string) {
+		if err := writeEnvKey(envPath, "CURSOR_COOKIE", cookie); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not save cookie to %s: %v\n", envPath, err)
+		} else {
+			fmt.Printf("Cookie saved to %s\n", envPath)
+		}
+	}
+
+	if harvested := harvestStoredFirefoxCookie(rejectCookies); harvested != "" {
+		result, err := validate(ctx, harvested)
+		if err == nil {
+			saveCookie(harvested)
+			return harvested, result, nil
+		}
+		if !errors.Is(err, ErrAuthFailed) {
+			saveCookie(harvested)
+			return harvested, nil, fmt.Errorf("fetching usage after login: %w", err)
+		}
+		rejectCookies = appendRejectCookie(rejectCookies, harvested)
+	}
+
+	for attempt := 1; ; attempt++ {
+		session, err := runLogin(ctx, browser, rejectCookies)
+		if err != nil {
+			return "", nil, fmt.Errorf("login: %w", err)
+		}
+
+		rawCookie, err := session.WaitForCookie()
+		session.Close()
+		if err != nil {
+			if errors.Is(err, ErrLoginBrowserClosed) {
+				return "", nil, fmt.Errorf("login cancelled: browser was closed before sign-in completes")
+			}
+			return "", nil, fmt.Errorf("login: %w", err)
+		}
+
+		result, err := validate(ctx, rawCookie)
+		if err != nil && errors.Is(err, ErrAuthFailed) {
+			rejectCookies = appendRejectCookie(rejectCookies, rawCookie)
+			if attempt >= maxLoginAttempts {
+				return "", nil, fmt.Errorf("login: Cursor rejected the sign-in token; it was not saved. Log out and back in at cursor.com, then run cuse again: %w", err)
+			}
+			fmt.Fprintln(os.Stderr, "Cursor rejected that sign-in token — opening the browser again; log out and back in at cursor.com to get a fresh token...")
+			continue
+		}
+
+		// Persist only a token that passed validation, or one whose failure
+		// was not auth (e.g. network), so a transient error does not force
+		// another browser login. Auth failures never reach this save.
+		saveCookie(rawCookie)
+		if err != nil {
+			return rawCookie, nil, fmt.Errorf("fetching usage after login: %w", err)
+		}
+		return rawCookie, result, nil
+	}
 }
 
 // runLogin opens the system browser for cursor.com login and returns a session.
