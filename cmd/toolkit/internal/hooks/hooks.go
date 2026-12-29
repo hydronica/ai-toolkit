@@ -323,7 +323,12 @@ func (s *Store) UpsertConversation(c Conversation) error {
 			composer_mode=CASE WHEN excluded.composer_mode!='' THEN excluded.composer_mode ELSE conversations.composer_mode END,
 			transcript_path=CASE WHEN excluded.transcript_path!='' THEN excluded.transcript_path ELSE conversations.transcript_path END,
 			cursor_version=CASE WHEN excluded.cursor_version!='' THEN excluded.cursor_version ELSE conversations.cursor_version END,
-			started_ms=CASE WHEN conversations.started_ms=0 OR excluded.started_ms < conversations.started_ms THEN excluded.started_ms ELSE conversations.started_ms END,
+			started_ms=CASE
+				WHEN excluded.started_ms=0 THEN conversations.started_ms
+				WHEN conversations.started_ms=0 THEN excluded.started_ms
+				WHEN excluded.started_ms < conversations.started_ms THEN excluded.started_ms
+				ELSE conversations.started_ms
+			END,
 			last_seen_ms=CASE WHEN excluded.last_seen_ms > conversations.last_seen_ms THEN excluded.last_seen_ms ELSE conversations.last_seen_ms END,
 			ended_ms=CASE WHEN excluded.ended_ms > conversations.ended_ms THEN excluded.ended_ms ELSE conversations.ended_ms END`,
 		c.ConversationID, c.WorkspaceRoot, c.Title, c.ComposerMode,
@@ -345,7 +350,12 @@ func (s *Store) UpsertTurn(t Turn) error {
 		ON CONFLICT(conversation_id, generation_id) DO UPDATE SET
 			model=CASE WHEN excluded.model!='' AND excluded.model!='unknown' THEN excluded.model ELSE turns.model END,
 			model_id=CASE WHEN excluded.model_id!='' THEN excluded.model_id ELSE turns.model_id END,
-			started_ms=CASE WHEN turns.started_ms=0 OR excluded.started_ms < turns.started_ms THEN excluded.started_ms ELSE turns.started_ms END,
+			started_ms=CASE
+				WHEN excluded.started_ms=0 THEN turns.started_ms
+				WHEN turns.started_ms=0 THEN excluded.started_ms
+				WHEN excluded.started_ms < turns.started_ms THEN excluded.started_ms
+				ELSE turns.started_ms
+			END,
 			last_activity_ms=CASE WHEN excluded.last_activity_ms > turns.last_activity_ms THEN excluded.last_activity_ms ELSE turns.last_activity_ms END,
 			ended_ms=CASE WHEN excluded.ended_ms > turns.ended_ms THEN excluded.ended_ms ELSE turns.ended_ms END,
 			status=CASE WHEN excluded.status!='' THEN excluded.status ELSE turns.status END,

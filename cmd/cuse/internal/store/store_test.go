@@ -57,9 +57,33 @@ func TestConversationTurnLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var n int64
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM turns WHERE conversation_id='conv-1'`).Scan(&n); err != nil || n != 1 {
+	if err := s.UpsertTurn(Turn{
+		ConversationID: "conv-1",
+		GenerationID:   "gen-1",
+		LastActivityMs: 190,
+		EndedMs:        190,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertConversation(Conversation{
+		ConversationID: "conv-1",
+		LastSeenMs:     190,
+		EndedMs:        190,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var n, started, convStarted int64
+	if err := s.db.QueryRow(`SELECT COUNT(*), started_ms FROM turns WHERE conversation_id='conv-1'`).Scan(&n, &started); err != nil || n != 1 {
 		t.Fatalf("count=%d err=%v", n, err)
+	}
+	if started != 150 {
+		t.Fatalf("turn started_ms wiped: got %d", started)
+	}
+	if err := s.db.QueryRow(`SELECT started_ms FROM conversations WHERE conversation_id='conv-1'`).Scan(&convStarted); err != nil {
+		t.Fatal(err)
+	}
+	if convStarted != 100 {
+		t.Fatalf("conversation started_ms wiped: got %d", convStarted)
 	}
 }
 

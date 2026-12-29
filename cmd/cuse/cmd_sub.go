@@ -12,7 +12,6 @@ import (
 
 	"github.com/hydronica/ai-toolkit/cmd/cuse/internal/correlate"
 	"github.com/hydronica/ai-toolkit/cmd/cuse/internal/dashboard"
-	"github.com/hydronica/ai-toolkit/cmd/cuse/internal/report"
 	"github.com/hydronica/ai-toolkit/cmd/cuse/internal/store"
 )
 
@@ -30,16 +29,12 @@ func dispatchSubcommand(args []string) (bool, error) {
 		return true, nil
 	case "hooks":
 		return true, fmt.Errorf("hooks moved to toolkit; run: toolkit hooks install")
+	case "models", "chats", "chat":
+		return true, fmt.Errorf("%s moved to toolkit; run: toolkit dashboard", args[0])
 	case "sync":
 		return true, runSyncCmd(args[1:])
 	case "import":
 		return true, runImportCmd(args[1:])
-	case "models":
-		return true, runModelsCmd(args[1:])
-	case "chats":
-		return true, runChatsCmd(args[1:])
-	case "chat":
-		return true, runChatCmd(args[1:])
 	default:
 		return false, nil
 	}
@@ -47,6 +42,20 @@ func dispatchSubcommand(args []string) (bool, error) {
 
 func runSyncCmd(args []string) error {
 	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() {
+		fmt.Fprint(os.Stderr, `cuse sync — pull dashboard usage events into cuse.db
+
+Fetches per-event usage (cookie auth, no Team API key), upserts rows, and
+recomputes chat attributions. Incremental sync starts from the last watermark,
+rewound 15 minutes. Use -full to ignore the watermark.
+
+Usage:
+  cuse sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--full] [--csv] [--db path] [--debug]
+
+`)
+		fs.PrintDefaults()
+	}
 	var dbPath, fromStr, toStr string
 	var full, useCSV, debug bool
 	fs.StringVar(&dbPath, "db", "", "sqlite database path")
@@ -55,8 +64,10 @@ func runSyncCmd(args []string) error {
 	fs.BoolVar(&full, "full", false, "ignore watermark and sync from --from or all time")
 	fs.BoolVar(&useCSV, "csv", false, "download CSV export instead of filtered events API")
 	fs.BoolVar(&debug, "debug", false, "print API debug")
-	fs.SetOutput(os.Stderr)
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 	ctx := context.Background()
@@ -119,6 +130,9 @@ func runSyncCmd(args []string) error {
 	if maxTs > 0 {
 		_ = st.SetSyncState("watermark_ms", fmt.Sprintf("%d", maxTs))
 	}
+	if result, usageErr := fetchUsage(ctx, cookie, debug); usageErr == nil {
+		_ = saveUsageSnapshotToStore(st, result, time.Now())
+	}
 	if err := correlate.Run(st, correlate.DefaultOptions()); err != nil {
 		return err
 	}
@@ -166,137 +180,6 @@ func runImportCmd(args []string) error {
 	return nil
 }
 
-func runModelsCmd(args []string) error {
-	fs := flag.NewFlagSet("models", flag.ContinueOnError)
-	var dbPath, since, until, workspace string
-	var jsonOut bool
-	fs.StringVar(&dbPath, "db", "", "sqlite database path")
-	fs.StringVar(&since, "since", "30d", "7d|30d|period|YYYY-MM-DD")
-	fs.StringVar(&until, "until", "", "end YYYY-MM-DD")
-	fs.StringVar(&workspace, "workspace", "", "filter by workspace root")
-	fs.BoolVar(&jsonOut, "json", false, "JSON output")
-	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if dbPath == "" {
-		dbPath = store.DefaultDBPath()
-	}
-	st, err := store.Open(dbPath)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	startMs, endMs, err := parseSinceUntil(context.Background(), since, until, false, dbPath)
-	if err != nil {
-		return err
-	}
-	var convFilter map[string]bool
-	if workspace != "" {
-		convFilter, err = st.ConversationIDsForWorkspace(workspace)
-		if err != nil {
-			return err
-		}
-	}
-	rows, err := st.ModelRollup(startMs, endMs, convFilter)
-	if err != nil {
-		return err
-	}
-	fmt.Print(report.FormatModels(rows, jsonOut))
-	return nil
-}
-
-func runChatsCmd(args []string) error {
-	fs := flag.NewFlagSet("chats", flag.ContinueOnError)
-	var dbPath, since, until, workspace string
-	var limit int
-	var jsonOut bool
-	fs.StringVar(&dbPath, "db", "", "sqlite database path")
-	fs.StringVar(&since, "since", "30d", "7d|30d|period|YYYY-MM-DD")
-	fs.StringVar(&until, "until", "", "end YYYY-MM-DD")
-	fs.StringVar(&workspace, "workspace", "", "filter by workspace root")
-	fs.IntVar(&limit, "limit", 50, "max chats")
-	fs.BoolVar(&jsonOut, "json", false, "JSON output")
-	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if dbPath == "" {
-		dbPath = store.DefaultDBPath()
-	}
-	st, err := store.Open(dbPath)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	startMs, endMs, err := parseSinceUntil(context.Background(), since, until, false, dbPath)
-	if err != nil {
-		return err
-	}
-	chats, err := st.ConversationsInRange(startMs, endMs, workspace, limit)
-	if err != nil {
-		return err
-	}
-	recon, err := st.ReconciliationTotals(startMs, endMs)
-	if err != nil {
-		return err
-	}
-	fmt.Print(report.FormatChats(chats, recon, jsonOut))
-	return nil
-}
-
-func runChatCmd(args []string) error {
-	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
-	var dbPath, since, until string
-	var jsonOut bool
-	fs.StringVar(&dbPath, "db", "", "sqlite database path")
-	fs.StringVar(&since, "since", "30d", "7d|30d|period|YYYY-MM-DD")
-	fs.StringVar(&until, "until", "", "end YYYY-MM-DD")
-	fs.BoolVar(&jsonOut, "json", false, "JSON output")
-	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: cuse chat <id-prefix> [flags]")
-	}
-	if dbPath == "" {
-		dbPath = store.DefaultDBPath()
-	}
-	st, err := store.Open(dbPath)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	id, err := st.FindConversationByPrefix(fs.Arg(0))
-	if err != nil {
-		return err
-	}
-	conv, err := st.GetConversation(id)
-	if err != nil {
-		return err
-	}
-	turns, err := st.TurnsForConversation(id)
-	if err != nil {
-		return err
-	}
-	startMs, endMs, err := parseSinceUntil(context.Background(), since, until, false, dbPath)
-	if err != nil {
-		return err
-	}
-	filter := map[string]bool{id: true}
-	models, err := st.ModelRollup(startMs, endMs, filter)
-	if err != nil {
-		return err
-	}
-	fmt.Print(report.FormatChat(report.ChatDetail{
-		Conversation: conv,
-		Turns:        turns,
-		Models:       models,
-	}, jsonOut))
-	return nil
-}
-
 func ensureCookie(ctx context.Context, browser string, debug bool) (string, error) {
 	envPath := resolveEnvPath()
 	if err := loadEnvFile(envPath); err != nil {
@@ -325,22 +208,35 @@ func ensureCookie(ctx context.Context, browser string, debug bool) (string, erro
 	return rawCookie, nil
 }
 
-func parseSinceUntil(ctx context.Context, since, until string, debug bool, dbPath string) (int64, int64, error) {
-	var periodStart, periodEnd int64
-	if strings.EqualFold(since, "period") {
-		cookie, err := ensureCookie(ctx, "", debug)
-		if err == nil {
-			if res, err := fetchUsage(ctx, cookie, false); err == nil {
-				if !res.PeriodStart.IsZero() {
-					periodStart = res.PeriodStart.UnixMilli()
-				}
-				if !res.PeriodEnd.IsZero() {
-					periodEnd = res.PeriodEnd.UnixMilli()
-				}
-			}
-		}
+func saveUsageSnapshotToStore(st *store.Store, result *UsageResult, fetchedAt time.Time) error {
+	if st == nil || result == nil {
+		return nil
 	}
-	return parseRange(since, until, periodStart, periodEnd)
+	auto, api := result.SnapshotPercents()
+	var startMs, endMs int64
+	if !result.PeriodStart.IsZero() {
+		startMs = result.PeriodStart.UnixMilli()
+		endMs = result.PeriodEnd.UnixMilli()
+	}
+	return st.SaveUsageSnapshot(store.UsageSnapshotParams{
+		PeriodStartMs: startMs,
+		PeriodEndMs:   endMs,
+		FetchedAtMs:   fetchedAt.UnixMilli(),
+		AutoPercent:   auto,
+		APIPercent:    api,
+	})
+}
+
+func persistUsageSnapshot(result *UsageResult, fetchedAt time.Time) {
+	st, err := store.Open(store.DefaultDBPath())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not open database for usage snapshot: %v\n", err)
+		return
+	}
+	defer st.Close()
+	if err := saveUsageSnapshotToStore(st, result, fetchedAt); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not save usage snapshot: %v\n", err)
+	}
 }
 
 func parseRange(since, until string, periodStart, periodEnd int64) (startMs, endMs int64, err error) {

@@ -37,15 +37,18 @@ cuse
 
 On first run (or when your session expires), cuse opens a dedicated browser window for you to log in at cursor.com. GPU acceleration is disabled by default for login. Closing that window before sign-in completes cancels login. After the cookie is saved to `.env`, cuse closes only the browser instance it opened.
 
+`cuse -h` lists the same commands and flags.
+
 ### Billing summary options
 
 - `-version` — Print version and exit
 - `-debug` — Print raw API responses for troubleshooting
 - `-browser firefox|chromium` — Browser for login. When unset, uses Firefox if installed, otherwise a Chromium-based browser (Chrome, Edge, Brave).
+- `-h`, `-help` — Print command help (subcommands, flags, and what they do)
 
 ### Chat windows (toolkit hooks)
 
-`toolkit update` (and `toolkit hooks install`) registers user-level `~/.cursor/hooks.json` entries that invoke `toolkit hook`. Cursor sends hook JSON to toolkit, which records conversation turn boundaries into `cuse.db`. Dashboard usage events do not include conversation IDs; correlation uses timestamps and models.
+`toolkit update` (and `toolkit hooks install`) registers user-level `~/.cursor/hooks.json` entries that invoke `toolkit hook`. Cursor sends hook JSON to toolkit, which records conversation turn boundaries into `cuse.db`. Dashboard usage events do not include conversation IDs; events are matched to chats by overlapping conversation time. Events that do not match exactly one chat stay unattributed.
 
 ```bash
 toolkit hooks install
@@ -55,22 +58,34 @@ toolkit hooks uninstall
 
 ### Sync and import
 
+`cuse sync` pulls per-event usage from the Cursor dashboard API (cookie auth, no Team API key) into `~/.cursor/ai-toolkit/cuse.db`, then associates events to hook-captured chats by overlapping conversation time. Events that do not fall in exactly one chat stay unattributed. Incremental sync starts from the last stored watermark, rewound by 15 minutes so delayed billing rows still appear.
+
 ```bash
-cuse sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--full] [--csv] [--db path]
+cuse sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--full] [--csv] [--db path] [--debug]
+```
+
+- `--from YYYY-MM-DD` — Start of the fetch window. Default: the stored watermark, or all time when `--full` is set and `--from` is omitted.
+- `--to YYYY-MM-DD` — End of the fetch window. Default: now.
+- `--full` — Ignore the watermark and sync from `--from` or all time.
+- `--csv` — Download the dashboard CSV export instead of the filtered events API.
+- `--db path` — SQLite path. Default: `CUSE_DB` or `~/.cursor/ai-toolkit/cuse.db`.
+- `--debug` — Print API debug output.
+
+`cuse import` loads a local dashboard CSV the same way, without calling the API.
+
+```bash
 cuse import /path/to/usage-export.csv [--db path]
 ```
 
-`cuse sync` pulls per-event usage from the Cursor dashboard API (cookie auth, no Team API key). Incremental sync rewinds the watermark by 15 minutes to catch delayed billing rows.
+### Usage dashboard
 
-### Reports
+After `cuse sync`, open the local dashboard:
 
 ```bash
-cuse models [--since 7d|30d|period|YYYY-MM-DD] [--until YYYY-MM-DD] [--workspace path] [--json]
-cuse chats  [--since ...] [--workspace path] [--limit N] [--json]
-cuse chat <conversation-id-prefix> [--json]
+toolkit dashboard
 ```
 
-Reconciliation buckets (`exact`, `window_only`, `ambiguous`, `unattributed`) sum to 100% of synced charged spend for the selected window.
+The command prints a URL (default `http://127.0.0.1:8765/`; set `dashboard_port` in `~/.cursor/ai-toolkit/catalog.json` to change it). The controls row shows the last billing snapshot (period, time remaining, SpaceXSI / Auto %, External / API %) after you run `cuse` or `cuse sync`. **Run cuse** and **Run cuse sync** in the controls run the installed `cuse` binary in the background. The `since` query param on that page and on `/api/summary` selects the window (`period`, `last-period`, `month`, `last-month`, `7d`, `30d`, `90d`). Billing-period filters use the cycle dates stored by `cuse sync`. Install `toolkit hooks` for per-chat attribution.
 
 ### Environment
 

@@ -15,6 +15,37 @@ import (
 
 var version = "dev"
 
+var rootHelp = `cuse ` + version + ` — Cursor billing usage CLI
+
+Usage:
+  cuse <command> [flags]
+
+
+Commands:
+  sync     Pull dashboard usage events into cuse.db
+  import   Load a local dashboard usage CSV into cuse.db
+
+Per-model and per-chat spend: run toolkit dashboard (reads this database).
+
+sync — fetch per-event usage from the dashboard API (cookie auth, no Team
+API key), upsert into cuse.db, then recompute chat attributions.
+Incremental sync starts from the last watermark, rewound 15 minutes.
+
+  cuse sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--full] [--csv] [--db path] [--debug]
+  cuse import <file.csv> [--db path]
+
+Chat windows (for associating usage events) come from toolkit hooks:
+  toolkit hooks install | status | uninstall
+
+Default flags:
+  -version            Print version and exit
+  -debug              Print raw API responses
+  -browser firefox|chromium
+                      Browser for login (default: Firefox if installed,
+                      otherwise Chrome, Edge, or Brave)
+  -h, -help           Show this help
+`
+
 // maxLoginAttempts bounds browser logins per run. A candidate Cursor rejects
 // is retried once with a fresh sign-in; it is never persisted.
 const maxLoginAttempts = 2
@@ -28,10 +59,18 @@ func main() {
 
 func run() error {
 	args := os.Args[1:]
+	if len(args) > 0 {
+		switch args[0] {
+		case "-h", "-help", "--help", "help":
+			fmt.Fprint(os.Stderr, rootHelp)
+			return nil
+		}
+	}
 	if handled, err := dispatchSubcommand(args); handled {
 		return err
 	}
 
+	flag.Usage = func() { fmt.Fprint(os.Stderr, rootHelp) }
 	showVersion := flag.Bool("version", false, "print version and exit")
 	debug := flag.Bool("debug", false, "print raw API responses")
 	browser := flag.String("browser", "", "browser for login: firefox or chromium (default: first installed)")
@@ -59,6 +98,7 @@ func run() error {
 	if cookie != "" {
 		result, err := fetchUsage(ctx, cookie, *debug)
 		if err == nil {
+			persistUsageSnapshot(result, time.Now())
 			fmt.Print(result.Format(time.Now()))
 			return nil
 		}
@@ -112,6 +152,7 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("fetching usage after login: %w", err)
 		}
+		persistUsageSnapshot(result, time.Now())
 		fmt.Print(result.Format(time.Now()))
 		return nil
 	}

@@ -42,6 +42,7 @@ Commands:
   pr             PR context summary
   release        Release / tag context
   branch         Branch audit
+  dashboard      Usage dashboard from cuse.db (local server)
 
 Global:
   -h, -help     Show this help
@@ -174,7 +175,7 @@ func main() {
 // commandHasSubFlags lists commands whose flags must not be parsed by the root go-config FlagSet.
 func commandHasSubFlags(cmd string) bool {
 	switch cmd {
-	case "review", "pr", "release", "branch", "rules", "uninstall", "update", "install", "hooks":
+	case "review", "pr", "release", "branch", "rules", "uninstall", "update", "install", "hooks", "dashboard":
 		return true
 	default:
 		return false
@@ -214,6 +215,8 @@ func run(args []string) error {
 		return runReport("release", subArgv, releaseHelp)
 	case "branch":
 		return runReport("branch", subArgv, branchHelp)
+	case "dashboard":
+		return runDashboard(subArgv)
 	default:
 		return fmt.Errorf("invalid command: %v", args[0])
 	}
@@ -221,7 +224,7 @@ func run(args []string) error {
 
 func skipAutoUpdate(args []string) bool {
 	switch args[0] {
-	case "uninstall", "update", "install", "hooks", "hook":
+	case "uninstall", "update", "install", "hooks", "hook", "dashboard":
 		return true
 	case "rules":
 		if len(args) < 2 {

@@ -43,6 +43,7 @@ type State struct {
 	Projects        []Project         `json:"projects,omitempty"`
 	SourceRoot      string            `json:"source_root,omitempty"`
 	LastUpdateCheck string            `json:"last_update_check,omitempty"`
+	DashboardPort   int               `json:"dashboard_port,omitempty"`
 }
 
 // Project is one registered project entry. Rule selection is automatic and

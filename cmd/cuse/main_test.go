@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/hydronica/trial"
 )
 
@@ -500,7 +501,7 @@ Team on-demand:  $12.34 spent
 	trial.New(fn, cases).Comparer(func(actual, expected interface{}) (bool, string) {
 		got := actual.(parseUsageOutput)
 		want := expected.(parseUsageOutput)
-		if diff := cmp.Diff(want.result, got.result); diff != "" {
+		if diff := cmp.Diff(want.result, got.result, cmpopts.IgnoreUnexported(UsageResult{})); diff != "" {
 			return false, "result:" + diff
 		}
 		if got.output != want.output {

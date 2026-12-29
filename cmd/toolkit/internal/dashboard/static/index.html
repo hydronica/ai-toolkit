@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cursor usage dashboard</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; line-height: 1.4; color: #1a1a1a; }
+    body { max-width: 1100px; margin: 1rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.25rem; font-weight: 600; }
+    h2 { font-size: 1.05rem; font-weight: 600; margin: 0; }
+    h3 { font-size: 0.9rem; font-weight: 600; margin: 1rem 0 0.4rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 1rem 0; padding: 0.75rem; background: #f4f4f5; border-radius: 8px; }
+    label { display: flex; flex-direction: column; font-size: 0.8rem; gap: 0.2rem; }
+    input, select, button { font: inherit; padding: 0.35rem 0.5rem; }
+    button { cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 0.4rem 0.5rem; border-bottom: 1px solid #e4e4e7; }
+    th { font-weight: 600; background: #fafafa; }
+    tr.chat-row { cursor: pointer; }
+    tr.chat-row:hover { background: #f0f9ff; }
+    tr.chat-row.open { background: #e0f2fe; }
+    tr.group-row td { background: #f4f4f5; font-weight: 600; border-bottom: 1px solid #d4d4d8; }
+    tr.group-row .group-meta { font-weight: 400; color: #52525b; font-size: 0.85rem; margin-left: 0.5rem; }
+    tr.chat-detail td { background: #f8fafc; padding: 0.85rem 1rem 1rem; }
+    .panel { margin-top: 1.5rem; }
+    .error { color: #b91c1c; padding: 0.75rem; background: #fef2f2; border-radius: 6px; }
+    .recon { font-size: 0.85rem; color: #3f3f46; margin-top: 1rem; }
+    .mono { font-family: ui-monospace, monospace; font-size: 0.85em; }
+    .detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 0.55rem 1rem; margin-bottom: 0.5rem; }
+    .detail-grid .label { font-size: 0.75rem; color: #52525b; }
+    .detail-grid .wide { grid-column: 1 / -1; }
+    .muted { color: #71717a; }
+    .billing { display: flex; flex-wrap: wrap; gap: 0.55rem 1.25rem; align-items: end; font-size: 0.85rem; }
+    .billing .item { display: flex; flex-direction: column; gap: 0.15rem; }
+    .billing .item .label { font-size: 0.75rem; color: #52525b; }
+    .billing-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+  </style>
+</head>
+<body>
+  <h1>Cursor Usage</h1>
+  <div class="controls">
+    <label>Since
+      <select id="since">
+        <option value="period" selected>Current Billing Period</option>
+        <option value="last-period">Last Billing Period</option>
+        <option value="month">This Month</option>
+        <option value="last-month">Last Month</option>
+        <option value="7d">Last 7 days</option>
+        <option value="30d">Last 30 days</option>
+        <option value="90d">Last 90 days</option>
+      </select>
+    </label>
+    <label>Group by
+      <select id="group">
+        <option value="recent" selected>Recent</option>
+        <option value="repo">Repository</option>
+      </select>
+    </label>
+    <div class="billing" id="billing"></div>
+    <div class="billing-actions">
+      <button type="button" id="btn-cuse-usage">Run cuse</button>
+      <button type="button" id="btn-cuse-sync">Run cuse sync</button>
+      <span id="cuse-status" class="muted" role="status"></span>
+    </div>
+  </div>
+  <div id="err" class="error" style="display:none"></div>
+  <div class="panel">
+    <h2>Per-model spend</h2>
+    <table id="models"><thead><tr>
+      <th>Model</th><th>Charged</th><th>Share</th><th>Events</th><th>Tokens in/out</th>
+    </tr></thead><tbody></tbody></table>
+  </div>
+  <div class="panel">
+    <h2>Chat Overview</h2>
+    <table id="chats"><thead><tr></tr></thead><tbody></tbody></table>
+    <div id="recon" class="recon"></div>
+  </div>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const fmt$ = (cents) => '$' + (cents / 100).toFixed(2);
+    const fmtWhen = (ms) => ms ? new Date(ms).toLocaleString() : '—';
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+    const repoName = (root) => (root || '').split('/').filter(Boolean).pop() || root || 'Unknown';
+    const sinceEl = $('since');
+    const groupEl = $('group');
+    const sinceOptions = ['period', 'last-period', 'month', 'last-month', '7d', '30d', '90d'];
+    const groupOptions = ['recent', 'repo'];
+    const defaultSince = 'period';
+    const defaultGroup = 'recent';
+    let lastChats = [];
+    let openChatId = null;
+    const dashboardFetchHeaders = { 'X-AI-Toolkit': 'dashboard' };
+
+    function readParams() {
+      const p = new URLSearchParams(location.search);
+      const since = p.get('since') || defaultSince;
+      const group = p.get('group') || defaultGroup;
+      return {
+        since: sinceOptions.includes(since) ? since : defaultSince,
+        group: groupOptions.includes(group) ? group : defaultGroup,
+      };
+    }
+
+    function writeParams(params) {
+      const p = new URLSearchParams();
+      p.set('since', params.since || defaultSince);
+      if (params.group && params.group !== defaultGroup) p.set('group', params.group);
+      history.replaceState(null, '', '?' + p.toString());
+    }
+
+    function formParams() {
+      return {
+        since: sinceEl.value || defaultSince,
+        group: groupEl.value || defaultGroup,
+      };
+    }
+
+    function applyFormFromParams(params) {
+      sinceEl.value = sinceOptions.includes(params.since) ? params.since : defaultSince;
+      groupEl.value = groupOptions.includes(params.group) ? params.group : defaultGroup;
+    }
+
+    function apiQuery(params) {
+      const p = new URLSearchParams();
+      p.set('since', params.since || defaultSince);
+      return p.toString();
+    }
+
+    function chatColCount() {
+      return groupEl.value === 'repo' ? 4 : 5;
+    }
+
+    function fmtPeriodMs(ms) {
+      if (!ms) return '—';
+      const d = new Date(ms);
+      const pad = (n) => String(n).padStart(2, '0');
+      const tzPart = d.toLocaleTimeString(undefined, { timeZoneName: 'short' }).split(' ').pop();
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())} ${tzPart}`;
+    }
+
+    function formatTimeRemaining(endMs) {
+      if (!endMs) return '—';
+      const remaining = endMs - Date.now();
+      if (remaining <= 0) return '0 min';
+      const totalMinutes = Math.floor(remaining / 60000);
+      const hours = remaining / 3600000;
+      if (hours > 48) {
+        const days = Math.floor(hours / 24);
+        return days === 1 ? '1 day' : `${days} days`;
+      }
+      if (hours >= 12) {
+        const totalHours = Math.floor(hours);
+        const days = Math.floor(totalHours / 24);
+        const remHours = totalHours % 24;
+        const dayWord = days === 1 ? 'day' : 'days';
+        if (days === 0) return remHours === 1 ? '1 hr' : `${remHours} hr`;
+        if (remHours === 0) return `${days} ${dayWord}`;
+        return `${days} ${dayWord} ${remHours} hr`;
+      }
+      const hrs = Math.floor(totalMinutes / 60);
+      const mins = totalMinutes % 60;
+      if (hrs === 0) return mins === 1 ? '1 min' : `${mins} min`;
+      if (mins === 0) return hrs === 1 ? '1 hr' : `${hrs} hr`;
+      if (hrs === 1) return `1 hr ${mins} min`;
+      return `${hrs} hr ${mins} min`;
+    }
+
+    function fmtUsagePct(v) {
+      if (v == null || Number.isNaN(v)) return '—';
+      const c = Math.min(100, Math.max(0, Number(v)));
+      return c.toFixed(1) + '%';
+    }
+
+    function renderBilling(billing) {
+      const root = $('billing');
+      const b = billing || {};
+      const hasPeriod = b.period_start_ms && b.period_end_ms;
+      let html = '';
+      if (hasPeriod) {
+        html += `<div class="item"><span class="label">Billing period</span><span>${esc(fmtPeriodMs(b.period_start_ms))} → ${esc(fmtPeriodMs(b.period_end_ms))}</span></div>`;
+        html += `<div class="item"><span class="label">Time remaining</span><span>${esc(formatTimeRemaining(b.period_end_ms))}</span></div>`;
+      } else {
+        html += `<div class="item"><span class="label">Billing period</span><span class="muted">Unavailable — run cuse sync</span></div>`;
+      }
+      const hasPct = b.auto_percent != null || b.api_percent != null;
+      html += `<div class="item"><span class="label" title="Auto (from cuse)">SpaceXSI</span><span>${esc(fmtUsagePct(b.auto_percent))}</span></div>`;
+      html += `<div class="item"><span class="label" title="API (named)">External</span><span>${esc(fmtUsagePct(b.api_percent))}</span></div>`;
+      if (b.fetched_at_ms) {
+        html += `<div class="item"><span class="label">Fetched</span><span class="muted">${esc(fmtWhen(b.fetched_at_ms))}</span></div>`;
+      } else if (hasPeriod && !hasPct) {
+        html += `<div class="item wide"><span class="muted">Usage percents unavailable — run cuse or cuse sync</span></div>`;
+      }
+      root.innerHTML = html;
+    }
+
+    async function pollCuseUntilDone() {
+      const deadline = Date.now() + 11 * 60 * 1000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const res = await fetch('/api/cuse/status');
+        const data = await res.json();
+        const job = data.job || {};
+        if (job.status && job.status !== 'running') return job;
+      }
+      throw new Error('Timed out waiting for cuse');
+    }
+
+    async function startCuseJob(action) {
+      const btnUsage = $('btn-cuse-usage');
+      const btnSync = $('btn-cuse-sync');
+      const statusEl = $('cuse-status');
+      btnUsage.disabled = true;
+      btnSync.disabled = true;
+      $('err').style.display = 'none';
+      statusEl.textContent = action === 'sync' ? 'Running cuse sync…' : 'Running cuse…';
+      try {
+        const res = await fetch('/api/cuse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...dashboardFetchHeaders },
+          body: JSON.stringify({ action }),
+        });
+        const data = await res.json();
+        if (res.status === 503 || res.status === 403 || res.status === 400) {
+          throw new Error(data.error || res.statusText);
+        }
+        const job = await pollCuseUntilDone();
+        if (job.status === 'succeeded') {
+          statusEl.textContent = action === 'sync' ? 'cuse sync finished' : 'cuse finished';
+          await refresh(formParams());
+        } else {
+          const msg = job.error || 'cuse failed';
+          const tail = job.output ? `\n${job.output}` : '';
+          $('err').textContent = msg + tail;
+          $('err').style.display = '';
+          statusEl.textContent = '';
+        }
+      } catch (e) {
+        $('err').textContent = e.message;
+        $('err').style.display = '';
+        statusEl.textContent = '';
+      } finally {
+        btnUsage.disabled = false;
+        btnSync.disabled = false;
+      }
+    }
+
+    async function loadSummary(params) {
+      $('err').style.display = 'none';
+      const res = await fetch('/api/summary?' + apiQuery(params));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      return data;
+    }
+
+    function renderModels(models) {
+      const tbody = $('models').querySelector('tbody');
+      tbody.innerHTML = '';
+      let total = 0;
+      models.forEach((r) => { total += r.charged_cents; });
+      models.sort((a, b) => b.charged_cents - a.charged_cents);
+      for (const r of models) {
+        const pct = total > 0 ? ((r.charged_cents / total) * 100).toFixed(1) : '0.0';
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${esc(r.model)}</td><td>${fmt$(r.charged_cents)}</td><td>${pct}%</td><td>${r.event_count}</td><td>${r.input_tokens} / ${r.output_tokens}</td>`;
+        tbody.appendChild(tr);
+      }
+    }
+
+    function groupedByRepo(chats) {
+      const order = [];
+      const by = {};
+      for (const c of chats) {
+        const key = c.workspace_root || 'Unknown';
+        if (!by[key]) {
+          by[key] = [];
+          order.push(key);
+        }
+        by[key].push(c);
+      }
+      return order.map((key) => ({ key, chats: by[key] }));
+    }
+
+    function updateChatHeader() {
+      const thead = $('chats').querySelector('thead tr');
+      if (groupEl.value === 'repo') {
+        thead.innerHTML = '<th>Title</th><th>Last activity</th><th>Turns</th><th>Charged</th>';
+      } else {
+        thead.innerHTML = '<th>Title</th><th>Repository</th><th>Last activity</th><th>Turns</th><th>Charged</th>';
+      }
+    }
+
+    function chatRow(c) {
+      const tr = document.createElement('tr');
+      tr.className = 'chat-row';
+      tr.dataset.id = c.conversation_id;
+      const title = esc(c.title || '—');
+      const last = fmtWhen(c.last_seen_ms);
+      if (groupEl.value === 'repo') {
+        tr.innerHTML = `<td>${title}</td><td>${last}</td><td>${c.turn_count}</td><td>${fmt$(c.charged_cents)}</td>`;
+      } else {
+        tr.innerHTML = `<td>${title}</td><td>${esc(repoName(c.workspace_root))}</td><td>${last}</td><td>${c.turn_count}</td><td>${fmt$(c.charged_cents)}</td>`;
+      }
+      tr.addEventListener('click', () => toggleChat(c.conversation_id, tr));
+      return tr;
+    }
+
+    function renderChats(chats) {
+      const keep = openChatId;
+      collapseChat();
+      lastChats = chats || [];
+      updateChatHeader();
+      const tbody = $('chats').querySelector('tbody');
+      tbody.innerHTML = '';
+      const groups = groupEl.value === 'repo'
+        ? groupedByRepo(lastChats)
+        : [{ key: null, chats: lastChats }];
+      for (const g of groups) {
+        if (g.key !== null) {
+          let charged = 0;
+          for (const c of g.chats) charged += c.charged_cents || 0;
+          const n = g.chats.length;
+          const tr = document.createElement('tr');
+          tr.className = 'group-row';
+          tr.innerHTML = `<td colspan="${chatColCount()}" title="${esc(g.key)}">${esc(repoName(g.key))}<span class="group-meta">${n} chat${n === 1 ? '' : 's'} · ${fmt$(charged)}</span></td>`;
+          tbody.appendChild(tr);
+        }
+        for (const c of g.chats) tbody.appendChild(chatRow(c));
+      }
+      if (keep) {
+        const row = tbody.querySelector('tr.chat-row[data-id="' + CSS.escape(keep) + '"]');
+        if (row) toggleChat(keep, row);
+      }
+    }
+
+    function collapseChat() {
+      const existing = document.querySelector('tr.chat-detail');
+      if (existing) existing.remove();
+      document.querySelectorAll('tr.chat-row.open').forEach((r) => r.classList.remove('open'));
+      openChatId = null;
+    }
+
+    function modelTotals(models) {
+      const t = { events: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0, charged: 0 };
+      for (const m of models) {
+        t.events += m.event_count || 0;
+        t.input += m.input_tokens || 0;
+        t.output += m.output_tokens || 0;
+        t.cacheWrite += m.cache_write_tokens || 0;
+        t.cacheRead += m.cache_read_tokens || 0;
+        t.charged += m.charged_cents || 0;
+      }
+      return t;
+    }
+
+    function renderChatDetail(d) {
+      const conv = d.conversation || {};
+      const models = d.models || [];
+      const turns = d.turns || [];
+      const tot = modelTotals(models);
+      let html = '<div class="detail-grid">';
+      html += `<div class="wide"><div class="label">Title</div><div>${esc(conv.title || '—')}</div></div>`;
+      html += `<div class="wide"><div class="label">Workspace</div><div>${esc(conv.workspace_root || '—')}</div></div>`;
+      html += `<div><div class="label">ID</div><div class="mono">${esc(conv.conversation_id || '')}</div></div>`;
+      if (conv.composer_mode) html += `<div><div class="label">Mode</div><div>${esc(conv.composer_mode)}</div></div>`;
+      html += `<div><div class="label">Started</div><div>${fmtWhen(conv.started_ms)}</div></div>`;
+      html += `<div><div class="label">Last activity</div><div>${fmtWhen(conv.last_seen_ms)}</div></div>`;
+      html += `<div><div class="label">Ended</div><div>${fmtWhen(conv.ended_ms)}</div></div>`;
+      html += `<div><div class="label">Charged</div><div>${fmt$(tot.charged)}</div></div>`;
+      html += `<div><div class="label">Events</div><div>${tot.events}</div></div>`;
+      html += `<div><div class="label">Tokens in / out</div><div>${tot.input} / ${tot.output}</div></div>`;
+      html += `<div><div class="label">Cache write / read</div><div>${tot.cacheWrite} / ${tot.cacheRead}</div></div>`;
+      html += `<div><div class="label">Turns</div><div>${turns.length}</div></div>`;
+      html += '</div>';
+
+      html += '<h3>Models</h3><table><thead><tr><th>Model</th><th>Charged</th><th>Events</th><th>Tokens in/out</th><th>Cache write/read</th></tr></thead><tbody>';
+      if (models.length === 0) {
+        html += '<tr><td colspan="5" class="muted">No billed events in this window</td></tr>';
+      }
+      for (const m of models) {
+        html += `<tr><td>${esc(m.model)}</td><td>${fmt$(m.charged_cents)}</td><td>${m.event_count}</td><td>${m.input_tokens} / ${m.output_tokens}</td><td>${m.cache_write_tokens} / ${m.cache_read_tokens}</td></tr>`;
+      }
+      html += '</tbody></table>';
+
+      html += '<h3>Turns</h3><table><thead><tr><th>Generation</th><th>Model</th><th>Started</th><th>Ended</th><th>Status</th></tr></thead><tbody>';
+      if (turns.length === 0) {
+        html += '<tr><td colspan="5" class="muted">No turns recorded</td></tr>';
+      }
+      for (const t of turns) {
+        html += `<tr><td class="mono">${esc(t.generation_id)}</td><td>${esc(t.model)}</td><td>${fmtWhen(t.started_ms)}</td><td>${fmtWhen(t.ended_ms)}</td><td>${esc(t.status || '—')}</td></tr>`;
+      }
+      html += '</tbody></table>';
+      return html;
+    }
+
+    async function toggleChat(id, tr) {
+      if (openChatId === id) {
+        collapseChat();
+        return;
+      }
+      collapseChat();
+      openChatId = id;
+      tr.classList.add('open');
+      const detailTr = document.createElement('tr');
+      detailTr.className = 'chat-detail';
+      detailTr.innerHTML = `<td colspan="${chatColCount()}" class="muted">Loading…</td>`;
+      tr.after(detailTr);
+      try {
+        const params = formParams();
+        const res = await fetch('/api/chats/' + encodeURIComponent(id) + '?' + apiQuery(params));
+        const data = await res.json();
+        if (openChatId !== id) return;
+        if (!res.ok) throw new Error(data.error || res.statusText);
+        detailTr.innerHTML = `<td colspan="${chatColCount()}">${renderChatDetail(data)}</td>`;
+      } catch (e) {
+        if (openChatId !== id) return;
+        detailTr.innerHTML = `<td colspan="${chatColCount()}" class="error">${esc(e.message)}</td>`;
+      }
+    }
+
+    function renderRecon(recon) {
+      if (!recon) { $('recon').textContent = ''; return; }
+      const keys = ['exact', 'window_only', 'ambiguous', 'unattributed'];
+      $('recon').textContent = 'Reconciliation (charged): ' + keys.map((k) => k + ' ' + fmt$(recon[k] || 0)).join(' · ');
+    }
+
+    async function applyFilters() {
+      const params = formParams();
+      writeParams(params);
+      await refresh(params);
+    }
+    $('btn-cuse-usage').addEventListener('click', () => { startCuseJob('usage'); });
+    $('btn-cuse-sync').addEventListener('click', () => { startCuseJob('sync'); });
+    sinceEl.addEventListener('change', () => { applyFilters(); });
+    groupEl.addEventListener('change', () => {
+      const params = formParams();
+      writeParams(params);
+      renderChats(lastChats);
+    });
+
+    async function refresh(params) {
+      try {
+        const data = await loadSummary(params);
+        renderModels(data.models || []);
+        renderChats(data.chats || []);
+        renderRecon(data.reconciliation);
+        renderBilling(data.billing);
+      } catch (e) {
+        $('err').textContent = e.message;
+        $('err').style.display = '';
+      }
+    }
+
+    (async () => {
+      const params = readParams();
+      applyFormFromParams(params);
+      writeParams(params);
+      await refresh(params);
+    })();
+  </script>
+</body>
+</html>

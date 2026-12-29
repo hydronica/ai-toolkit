@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,23 +37,23 @@ type Store struct {
 
 // UsageEvent is one dashboard usage row.
 type UsageEvent struct {
-	Fingerprint        string
-	TimestampMs        int64
-	Model              string
-	Kind               string
-	IsTokenBased       bool
-	IsChargeable       bool
-	IsHeadless         bool
-	RequestsCosts      float64
-	InputTokens        int64
-	OutputTokens       int64
-	CacheWriteTokens   int64
-	CacheReadTokens    int64
-	TotalCents         float64
+	Fingerprint         string
+	TimestampMs         int64
+	Model               string
+	Kind                string
+	IsTokenBased        bool
+	IsChargeable        bool
+	IsHeadless          bool
+	RequestsCosts       float64
+	InputTokens         int64
+	OutputTokens        int64
+	CacheWriteTokens    int64
+	CacheReadTokens     int64
+	TotalCents          float64
 	CursorTokenFeeCents float64
-	ChargedCents       float64
-	Source             string // api | csv
-	RawJSON            string
+	ChargedCents        float64
+	Source              string // api | csv
+	RawJSON             string
 }
 
 // Conversation is hook-captured chat metadata.
@@ -95,13 +96,13 @@ type SubagentRun struct {
 
 // Attribution confidence labels.
 const (
-	ConfidenceExact       = "exact"
-	ConfidenceWindowOnly  = "window_only"
-	ConfidenceAmbiguous   = "ambiguous"
+	ConfidenceExact        = "exact"
+	ConfidenceWindowOnly   = "window_only"
+	ConfidenceAmbiguous    = "ambiguous"
 	ConfidenceUnattributed = "unattributed"
 )
 
-// Attribution links a usage event to a chat turn when possible.
+// Attribution links a usage event to a chat when the event falls in that chat's time window.
 type Attribution struct {
 	EventFingerprint string
 	ConversationID   string
@@ -281,7 +282,12 @@ func (s *Store) UpsertConversation(c Conversation) error {
 			composer_mode=CASE WHEN excluded.composer_mode!='' THEN excluded.composer_mode ELSE conversations.composer_mode END,
 			transcript_path=CASE WHEN excluded.transcript_path!='' THEN excluded.transcript_path ELSE conversations.transcript_path END,
 			cursor_version=CASE WHEN excluded.cursor_version!='' THEN excluded.cursor_version ELSE conversations.cursor_version END,
-			started_ms=CASE WHEN conversations.started_ms=0 OR excluded.started_ms < conversations.started_ms THEN excluded.started_ms ELSE conversations.started_ms END,
+			started_ms=CASE
+				WHEN excluded.started_ms=0 THEN conversations.started_ms
+				WHEN conversations.started_ms=0 THEN excluded.started_ms
+				WHEN excluded.started_ms < conversations.started_ms THEN excluded.started_ms
+				ELSE conversations.started_ms
+			END,
 			last_seen_ms=CASE WHEN excluded.last_seen_ms > conversations.last_seen_ms THEN excluded.last_seen_ms ELSE conversations.last_seen_ms END,
 			ended_ms=CASE WHEN excluded.ended_ms > conversations.ended_ms THEN excluded.ended_ms ELSE conversations.ended_ms END`,
 		c.ConversationID, c.WorkspaceRoot, c.Title, c.ComposerMode,
@@ -300,7 +306,12 @@ func (s *Store) UpsertTurn(t Turn) error {
 		ON CONFLICT(conversation_id, generation_id) DO UPDATE SET
 			model=CASE WHEN excluded.model!='' AND excluded.model!='unknown' THEN excluded.model ELSE turns.model END,
 			model_id=CASE WHEN excluded.model_id!='' THEN excluded.model_id ELSE turns.model_id END,
-			started_ms=CASE WHEN turns.started_ms=0 OR excluded.started_ms < turns.started_ms THEN excluded.started_ms ELSE turns.started_ms END,
+			started_ms=CASE
+				WHEN excluded.started_ms=0 THEN turns.started_ms
+				WHEN turns.started_ms=0 THEN excluded.started_ms
+				WHEN excluded.started_ms < turns.started_ms THEN excluded.started_ms
+				ELSE turns.started_ms
+			END,
 			last_activity_ms=CASE WHEN excluded.last_activity_ms > turns.last_activity_ms THEN excluded.last_activity_ms ELSE turns.last_activity_ms END,
 			ended_ms=CASE WHEN excluded.ended_ms > turns.ended_ms THEN excluded.ended_ms ELSE turns.ended_ms END,
 			status=CASE WHEN excluded.status!='' THEN excluded.status ELSE turns.status END,
@@ -344,6 +355,126 @@ func (s *Store) SetSyncState(key, value string) error {
 		key, value,
 	)
 	return err
+}
+
+const (
+	syncKeyUsageAuto      = "usage_auto_percent"
+	syncKeyUsageAPI       = "usage_api_percent"
+	syncKeyUsageFetchedAt = "usage_fetched_at_ms"
+	syncKeyBillingStart   = "billing_cycle_start_ms"
+	syncKeyBillingEnd     = "billing_cycle_end_ms"
+)
+
+// UsageSnapshotParams is input for SaveUsageSnapshot.
+type UsageSnapshotParams struct {
+	PeriodStartMs int64
+	PeriodEndMs   int64
+	FetchedAtMs   int64
+	AutoPercent   *float64
+	APIPercent    *float64
+}
+
+// UsageSnapshot is billing usage metadata read from sync_state.
+type UsageSnapshot struct {
+	PeriodStartMs int64
+	PeriodEndMs   int64
+	FetchedAtMs   int64
+	AutoPercent   *float64
+	APIPercent    *float64
+}
+
+// SaveUsageSnapshot writes billing cycle bounds and usage percents to sync_state.
+func (s *Store) SaveUsageSnapshot(p UsageSnapshotParams) error {
+	if p.PeriodStartMs > 0 && p.PeriodEndMs > 0 {
+		if err := s.SetSyncState(syncKeyBillingStart, strconv.FormatInt(p.PeriodStartMs, 10)); err != nil {
+			return err
+		}
+		if err := s.SetSyncState(syncKeyBillingEnd, strconv.FormatInt(p.PeriodEndMs, 10)); err != nil {
+			return err
+		}
+	}
+	if err := s.setSyncPercent(syncKeyUsageAuto, p.AutoPercent); err != nil {
+		return err
+	}
+	if err := s.setSyncPercent(syncKeyUsageAPI, p.APIPercent); err != nil {
+		return err
+	}
+	if p.FetchedAtMs > 0 {
+		return s.SetSyncState(syncKeyUsageFetchedAt, strconv.FormatInt(p.FetchedAtMs, 10))
+	}
+	return nil
+}
+
+func (s *Store) setSyncPercent(key string, v *float64) error {
+	if v == nil {
+		return s.SetSyncState(key, "")
+	}
+	return s.SetSyncState(key, strconv.FormatFloat(*v, 'f', -1, 64))
+}
+
+// UsageSnapshot reads usage snapshot keys from sync_state.
+func (s *Store) UsageSnapshot() (UsageSnapshot, error) {
+	var out UsageSnapshot
+	start, err := s.syncStateInt64(syncKeyBillingStart)
+	if err != nil {
+		return out, err
+	}
+	end, err := s.syncStateInt64(syncKeyBillingEnd)
+	if err != nil {
+		return out, err
+	}
+	fetched, err := s.syncStateInt64(syncKeyUsageFetchedAt)
+	if err != nil {
+		return out, err
+	}
+	out.PeriodStartMs = start
+	out.PeriodEndMs = end
+	out.FetchedAtMs = fetched
+	auto, ok, err := s.syncStateFloat64(syncKeyUsageAuto)
+	if err != nil {
+		return out, err
+	}
+	if ok {
+		out.AutoPercent = &auto
+	}
+	api, ok, err := s.syncStateFloat64(syncKeyUsageAPI)
+	if err != nil {
+		return out, err
+	}
+	if ok {
+		out.APIPercent = &api
+	}
+	return out, nil
+}
+
+func (s *Store) syncStateInt64(key string) (int64, error) {
+	v, ok, err := s.GetSyncState(key)
+	if err != nil {
+		return 0, err
+	}
+	if !ok || v == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("sync_state %s: %w", key, err)
+	}
+	return n, nil
+}
+
+func (s *Store) syncStateFloat64(key string) (float64, bool, error) {
+	v, ok, err := s.GetSyncState(key)
+	if err != nil {
+		return 0, false, err
+	}
+	if !ok || v == "" {
+		return 0, false, nil
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return 0, false, fmt.Errorf("sync_state %s: %w", key, err)
+	}
+	return f, true, nil
 }
 
 // GetSyncState reads a sync_state value.
@@ -476,6 +607,30 @@ func (s *Store) TurnWindows() ([]Turn, []SubagentRun, error) {
 	return turns, subs, srows.Err()
 }
 
+// Conversations lists all conversation rows.
+func (s *Store) Conversations() ([]Conversation, error) {
+	rows, err := s.db.Query(
+		`SELECT conversation_id, workspace_root, title, composer_mode, transcript_path,
+			cursor_version, started_ms, last_seen_ms, ended_ms FROM conversations`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Conversation
+	for rows.Next() {
+		var c Conversation
+		if err := rows.Scan(
+			&c.ConversationID, &c.WorkspaceRoot, &c.Title, &c.ComposerMode, &c.TranscriptPath,
+			&c.CursorVersion, &c.StartedMs, &c.LastSeenMs, &c.EndedMs,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // ModelRollup aggregates usage in a time range. When convIDs is non-nil, only events
 // attributed to those conversations are included (empty map yields no rows).
 func (s *Store) ModelRollup(startMs, endMs int64, convIDs map[string]bool) ([]ModelRollupRow, error) {
@@ -558,7 +713,7 @@ func (s *Store) ConversationsInRange(startMs, endMs int64, workspace string, lim
 		c.started_ms, c.last_seen_ms, c.ended_ms,
 		(SELECT COUNT(*) FROM turns t WHERE t.conversation_id=c.conversation_id) AS turn_count
 		FROM conversations c
-		WHERE c.last_seen_ms >= ? AND c.started_ms <= ?`
+		WHERE c.last_seen_ms >= ? AND (c.started_ms = 0 OR c.started_ms <= ?)`
 	args := []any{startMs, endMs}
 	if workspace != "" {
 		q += ` AND c.workspace_root = ?`
@@ -586,9 +741,6 @@ func (s *Store) ConversationsInRange(startMs, endMs int64, workspace string, lim
 	for _, e := range events {
 		a := attrs[e.Fingerprint]
 		if a == nil || a.ConversationID == "" {
-			continue
-		}
-		if a.Confidence != ConfidenceExact && a.Confidence != ConfidenceWindowOnly {
 			continue
 		}
 		costByConv[a.ConversationID] += e.ChargedCents

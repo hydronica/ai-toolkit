@@ -39,6 +39,27 @@ func TestRunUninstall(t *testing.T) {
 	trial.New(fn, cases).Comparer(trial.Equal).SubTest(t)
 }
 
+func TestRunDashboardRejectsArgs(t *testing.T) {
+	fn := func(args []string) (string, error) {
+		err := runDashboard(args)
+		if err != nil {
+			return "", err
+		}
+		return "ok", nil
+	}
+	cases := trial.Cases[[]string, string]{
+		"positional arg rejected": {
+			Input:       []string{"extra"},
+			ExpectedErr: errors.New("unexpected arguments: [extra]"),
+		},
+		"flag rejected": {
+			Input:       []string{"-db", "/tmp/x.db"},
+			ExpectedErr: errors.New("flag provided but not defined: -db"),
+		},
+	}
+	trial.New(fn, cases).SubTest(t)
+}
+
 func TestRunHookStdin(t *testing.T) {
 	t.Setenv("CUSE_DB", filepath.Join(t.TempDir(), "cuse.db"))
 	fn := func(in string) (string, error) {

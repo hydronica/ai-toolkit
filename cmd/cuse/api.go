@@ -49,6 +49,31 @@ type UsageResult struct {
 	OnDemandEnabled        bool
 	OnDemandUsed           float64 // cents
 	Team                   *TeamUsageInfo
+	autoPercentKnown       bool
+	apiPercentKnown        bool
+}
+
+// SnapshotPercents returns pointers for persisting usage percents to sync_state.
+// A nil pointer means the percent is unavailable and any stored value should be cleared.
+func (r *UsageResult) SnapshotPercents() (auto, api *float64) {
+	if r == nil {
+		return nil, nil
+	}
+	switch r.UsageKind {
+	case usageKindPlan:
+		a, b := r.AutoPercent, r.APIPercent
+		return &a, &b
+	case usageKindOverall:
+		if r.autoPercentKnown {
+			a := r.AutoPercent
+			auto = &a
+		}
+		if r.apiPercentKnown {
+			b := r.APIPercent
+			api = &b
+		}
+	}
+	return auto, api
 }
 
 // TeamUsageInfo holds team-level on-demand spend from usage-summary.
@@ -255,9 +280,11 @@ func parseIndividualUsage(result *UsageResult, raw json.RawMessage, autoMsg, nam
 		applyOverallUsage(result, info)
 		if pct, ok := parseDisplayPercent(autoMsg); ok {
 			result.AutoPercent = pct
+			result.autoPercentKnown = true
 		}
 		if pct, ok := parseDisplayPercent(namedMsg); ok {
 			result.APIPercent = pct
+			result.apiPercentKnown = true
 		}
 		return
 	}
@@ -275,6 +302,8 @@ func applyPlanUsage(result *UsageResult, iu individualUsage) {
 	result.TotalPercent = iu.Plan.TotalPercentUsed
 	result.AutoPercent = iu.Plan.AutoPercentUsed
 	result.APIPercent = iu.Plan.APIPercentUsed
+	result.autoPercentKnown = true
+	result.apiPercentKnown = true
 	result.RequestsUsed = iu.Plan.Used
 	result.RequestsLimit = iu.Plan.Limit
 	if iu.Plan.Breakdown != nil {

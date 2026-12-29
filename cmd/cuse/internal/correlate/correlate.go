@@ -1,8 +1,7 @@
-// Package correlate maps dashboard usage events to hook-captured chat windows.
+// Package correlate maps dashboard usage events to hook-captured chats.
 package correlate
 
 import (
-	"strings"
 	"time"
 
 	"github.com/hydronica/ai-toolkit/cmd/cuse/internal/store"
@@ -19,15 +18,15 @@ func DefaultOptions() Options {
 	return Options{PadBeforeMs: 2000, PadAfterMs: 10000}
 }
 
-type window struct {
+type chatWindow struct {
 	conversationID string
-	generationID   string
-	model          string
 	startMs        int64
 	endMs          int64
 }
 
 // Run recomputes attributions for all usage events in the store.
+// Events are matched to chats (conversation lifetimes), not individual turns.
+// Events that do not fall in exactly one chat window stay unattributed.
 func Run(st *store.Store, opts Options) error {
 	if opts.PadBeforeMs == 0 {
 		opts.PadBeforeMs = 2000
@@ -35,11 +34,15 @@ func Run(st *store.Store, opts Options) error {
 	if opts.PadAfterMs == 0 {
 		opts.PadAfterMs = 10000
 	}
+	convs, err := st.Conversations()
+	if err != nil {
+		return err
+	}
 	turns, subs, err := st.TurnWindows()
 	if err != nil {
 		return err
 	}
-	windows := buildWindows(turns, subs)
+	windows := buildChatWindows(convs, turns, subs, opts)
 	events, err := st.UsageEventsInRange(0, time.Now().UnixMilli()+opts.PadAfterMs)
 	if err != nil {
 		return err
@@ -49,7 +52,7 @@ func Run(st *store.Store, opts Options) error {
 	}
 	now := time.Now().UnixMilli()
 	for _, e := range events {
-		a := matchEvent(e, windows, opts, now)
+		a := matchEvent(e, windows, now)
 		if err := st.UpsertAttribution(a); err != nil {
 			return err
 		}
@@ -57,120 +60,90 @@ func Run(st *store.Store, opts Options) error {
 	return nil
 }
 
-func buildWindows(turns []store.Turn, subs []store.SubagentRun) []window {
-	var out []window
-	for _, t := range turns {
-		end := t.EndedMs
-		if end == 0 {
-			end = t.LastActivityMs
+func buildChatWindows(convs []store.Conversation, turns []store.Turn, subs []store.SubagentRun, opts Options) []chatWindow {
+	var out []chatWindow
+	for _, c := range convs {
+		start, end := chatBounds(c, turns, subs)
+		if start == 0 && end == 0 {
+			continue
+		}
+		if start == 0 {
+			start = end
 		}
 		if end == 0 {
-			end = t.StartedMs
+			end = start
 		}
-		out = append(out, window{
-			conversationID: t.ConversationID,
-			generationID:   t.GenerationID,
-			model:          t.Model,
-			startMs:        t.StartedMs,
-			endMs:          end,
-		})
-	}
-	for _, s := range subs {
-		end := s.EndedMs
-		if end == 0 {
-			end = s.StartedMs
-		}
-		out = append(out, window{
-			conversationID: s.ConversationID,
-			generationID:   s.GenerationID,
-			model:          s.SubagentModel,
-			startMs:        s.StartedMs,
+		start -= opts.PadBeforeMs
+		end += opts.PadAfterMs
+		out = append(out, chatWindow{
+			conversationID: c.ConversationID,
+			startMs:        start,
 			endMs:          end,
 		})
 	}
 	return out
 }
 
-func matchEvent(e store.UsageEvent, windows []window, opts Options, now int64) store.Attribution {
+func chatBounds(c store.Conversation, turns []store.Turn, subs []store.SubagentRun) (start, end int64) {
+	consider := func(ms int64) {
+		if ms <= 0 {
+			return
+		}
+		if start == 0 || ms < start {
+			start = ms
+		}
+		if ms > end {
+			end = ms
+		}
+	}
+	consider(c.StartedMs)
+	consider(c.LastSeenMs)
+	consider(c.EndedMs)
+	for _, t := range turns {
+		if t.ConversationID != c.ConversationID {
+			continue
+		}
+		consider(t.StartedMs)
+		consider(t.LastActivityMs)
+		consider(t.EndedMs)
+	}
+	for _, s := range subs {
+		if s.ConversationID != c.ConversationID {
+			continue
+		}
+		consider(s.StartedMs)
+		consider(s.EndedMs)
+	}
+	return start, end
+}
+
+func matchEvent(e store.UsageEvent, windows []chatWindow, now int64) store.Attribution {
 	a := store.Attribution{
 		EventFingerprint: e.Fingerprint,
 		MatchedAtMs:      now,
 		Confidence:       store.ConfidenceUnattributed,
 		CandidateIDsJSON: "[]",
 	}
-	ts := e.TimestampMs
-	var candidates []window
+	var hits []chatWindow
 	for _, w := range windows {
-		start := w.startMs - opts.PadBeforeMs
-		end := w.endMs + opts.PadAfterMs
-		if end < start {
-			end = w.endMs
-		}
-		if ts >= start && ts <= end {
-			candidates = append(candidates, w)
+		if e.TimestampMs >= w.startMs && e.TimestampMs <= w.endMs {
+			hits = append(hits, w)
 		}
 	}
-	if len(candidates) == 0 {
+	if len(hits) == 0 {
 		return a
 	}
-	modelMatch := filterModel(candidates, e.Model)
-	if len(modelMatch) == 1 {
-		w := modelMatch[0]
-		a.ConversationID = w.conversationID
-		a.GenerationID = w.generationID
+	if len(hits) == 1 {
+		a.ConversationID = hits[0].conversationID
 		a.Confidence = store.ConfidenceExact
 		return a
 	}
-	if len(modelMatch) > 1 {
-		ids := uniqueConvIDs(modelMatch)
-		a.Confidence = store.ConfidenceAmbiguous
-		a.CandidateIDsJSON = store.CandidateIDs(ids)
-		return a
-	}
-	if len(candidates) == 1 {
-		w := candidates[0]
-		a.ConversationID = w.conversationID
-		a.GenerationID = w.generationID
-		a.Confidence = store.ConfidenceWindowOnly
-		return a
-	}
-	ids := uniqueConvIDs(candidates)
 	a.Confidence = store.ConfidenceAmbiguous
-	a.CandidateIDsJSON = store.CandidateIDs(ids)
+	a.CandidateIDsJSON = store.CandidateIDs(uniqueConvIDs(hits))
 	return a
 }
 
-func filterModel(windows []window, model string) []window {
-	norm := normalizeModel(model)
-	if norm == "" {
-		return windows
-	}
-	var out []window
-	for _, w := range windows {
-		wm := normalizeModel(w.model)
-		if wm == "" || wm == norm || modelsCompatible(wm, norm) {
-			out = append(out, w)
-		}
-	}
-	return out
-}
-
-func modelsCompatible(a, b string) bool {
-	if a == b {
-		return true
-	}
-	auto := map[string]bool{"auto": true, "default": true, "unknown": true}
-	if auto[a] || auto[b] {
-		return true
-	}
-	return strings.Contains(a, b) || strings.Contains(b, a)
-}
-
-func normalizeModel(m string) string {
-	return strings.ToLower(strings.TrimSpace(m))
-}
-
-func uniqueConvIDs(windows []window) []string {
+func uniqueConvIDs(windows []chatWindow) []string {
 	seen := map[string]struct{}{}
 	var ids []string
 	for _, w := range windows {
@@ -195,10 +168,6 @@ func Reconcile(st *store.Store, startMs, endMs int64) (total float64, byConf map
 	}
 	for _, e := range events {
 		total += e.ChargedCents
-	}
-	var sum float64
-	for _, v := range byConf {
-		sum += v
 	}
 	return total, byConf, nil
 }

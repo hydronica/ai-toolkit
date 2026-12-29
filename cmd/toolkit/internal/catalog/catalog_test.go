@@ -73,6 +73,13 @@ func TestLoadState(t *testing.T) {
 				LastUpdateCheck: "2026-12-01T12:00:00Z",
 			},
 		},
+		"dashboard_port": {
+			Input: `{"dashboard_port": 8766}`,
+			Expected: State{
+				AutoUpdate:    true,
+				DashboardPort: 8766,
+			},
+		},
 		"ignores legacy project filter and mode": {
 			Input: `{
   "projects": [
@@ -114,12 +121,13 @@ func TestSaveState(t *testing.T) {
 	cases := trial.Cases[State, string]{
 		"round-trip two-space pretty-print": {
 			Input: State{
-				Version:     "1.0.0",
-				Commit:      "abc123",
-				Source:      "local",
-				Mode:        "link",
-				InstalledAt: "2026-01-01T00:00:00Z",
-				AutoUpdate:  true,
+				Version:       "1.0.0",
+				Commit:        "abc123",
+				Source:        "local",
+				Mode:          "link",
+				InstalledAt:   "2026-01-01T00:00:00Z",
+				AutoUpdate:    true,
+				DashboardPort: 8765,
 				Binaries: map[string]string{
 					"cuse":     "0.1.0",
 					"db-query": "0.2.0",
@@ -139,6 +147,7 @@ func TestSaveState(t *testing.T) {
     "cuse": "0.1.0",
     "db-query": "0.2.0"
   },
+  "dashboard_port": 8765,
   "projects": [
     {
       "path": "/Users/jane/code/api-service"
