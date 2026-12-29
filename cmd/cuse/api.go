@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -173,7 +174,23 @@ func executeRequest(req *http.Request, debug bool) ([]byte, error) {
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("HTTP 401: %w", ErrAuthFailed)
 	}
+	if isHTMLResponse(resp, body) {
+		return nil, fmt.Errorf("unexpected HTML response (status %d, content-type %q): %w", resp.StatusCode, resp.Header.Get("Content-Type"), ErrAuthFailed)
+	}
 	return body, nil
+}
+
+// isHTMLResponse reports whether an API response is an HTML page (a login
+// page or a bot challenge) instead of JSON. Usage-summary answers a dead
+// token with 401 JSON today, but an HTML answer must surface as an auth
+// failure so callers re-login instead of reporting a JSON parse error on
+// the "<" of a doctype.
+func isHTMLResponse(resp *http.Response, body []byte) bool {
+	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		return true
+	}
+	trimmed := bytes.TrimSpace(body)
+	return len(trimmed) > 0 && trimmed[0] == '<'
 }
 
 // parseUsage parses the usage-summary response into a UsageResult.

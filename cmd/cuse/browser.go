@@ -314,11 +314,14 @@ func snapshotFirefoxCookieDB(dbPath string) (string, func(), error) {
 		cleanup()
 		return "", nil, fmt.Errorf("copying Firefox cookie database: %w", err)
 	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if err := copyFileIfExists(dbPath+suffix, tmpPath+suffix); err != nil {
-			cleanup()
-			return "", nil, fmt.Errorf("copying Firefox cookie database sidecar: %w", err)
-		}
+	// Copy the WAL alongside the main file: Firefox checkpoints lazily, so
+	// the newest cookie value often lives only in the WAL. Do not copy the
+	// -shm index; SQLite rebuilds it from the WAL when the copy is opened,
+	// and a copied -shm can describe a different point in time than the
+	// copied WAL.
+	if err := copyFileIfExists(dbPath+"-wal", tmpPath+"-wal"); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("copying Firefox cookie database sidecar: %w", err)
 	}
 	return tmpPath, cleanup, nil
 }
@@ -341,16 +344,17 @@ func copyFile(src, dst string) error {
 	return os.WriteFile(dst, data, 0o600)
 }
 
-func firefoxCookieDBDSN(dbPath string, immutable bool) string {
-	dsn := fmt.Sprintf("file:%s?mode=ro", filepath.ToSlash(dbPath))
-	if immutable {
-		dsn += "&immutable=1"
+// queryFirefoxCookieDB reads the Cursor session token from a Firefox cookie
+// database. Live reads (snapshot=false) open the database read-only so
+// Firefox's files are never modified. Snapshot reads (snapshot=true) open
+// the copied database read-write so SQLite replays the copied WAL into the
+// copy; immutable=1 would silently ignore the WAL and return a stale
+// checkpointed token.
+func queryFirefoxCookieDB(dbPath string, snapshot bool) (string, error) {
+	dsn := "file:" + filepath.ToSlash(dbPath)
+	if !snapshot {
+		dsn += "?mode=ro"
 	}
-	return dsn
-}
-
-func queryFirefoxCookieDB(dbPath string, immutable bool) (string, error) {
-	dsn := firefoxCookieDBDSN(dbPath, immutable)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return "", fmt.Errorf("opening Firefox cookie database: %w", err)

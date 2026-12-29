@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -516,6 +520,38 @@ type periodStatsOutput struct {
 	remaining  time.Duration
 	elapsedPct float64
 	ok         bool
+}
+
+func TestExecuteRequestHTMLAuth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/json" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"billingCycleStart":"2026-08-01T00:00:00Z"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<!doctype html><html><body>login</body></html>"))
+	}))
+	defer srv.Close()
+
+	get := func(path string) ([]byte, error) {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			return nil, err
+		}
+		return executeRequest(req, false)
+	}
+
+	if _, err := get("/login"); !errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("HTML response: got %v, want ErrAuthFailed", err)
+	}
+	body, err := get("/json")
+	if err != nil {
+		t.Fatalf("JSON response: %v", err)
+	}
+	if string(body) != `{"billingCycleStart":"2026-08-01T00:00:00Z"}` {
+		t.Fatalf("JSON body = %q", body)
+	}
 }
 
 func TestPeriodStats(t *testing.T) {

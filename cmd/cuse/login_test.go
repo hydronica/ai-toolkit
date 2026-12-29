@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -252,6 +253,34 @@ func TestWaitForLoginCookieIgnoresStale(t *testing.T) {
 	}
 	if got != "fresh-session-token" {
 		t.Fatalf("got %q want fresh-session-token", got)
+	}
+	if calls != 2 {
+		t.Fatalf("readCookie calls = %d want 2", calls)
+	}
+
+	// An expired JWT from the browser profile is stale even when it is not
+	// on the reject list: the dashboard visit must rotate it first.
+	jwt := func(exp int64) string {
+		enc := base64.RawURLEncoding
+		header := enc.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+		payload := enc.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, exp)))
+		return header + "." + payload + ".sig"
+	}
+	expired := "user123%3A" + jwt(time.Now().Add(-time.Hour).Unix())
+	freshJWT := jwt(time.Now().Add(time.Hour).Unix())
+	calls = 0
+	got, err = waitForLoginCookie(ctx, func(context.Context) (string, error) {
+		calls++
+		if calls < 2 {
+			return expired, nil
+		}
+		return freshJWT, nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("waitForLoginCookie expired JWT: %v", err)
+	}
+	if got != freshJWT {
+		t.Fatalf("got %q want fresh JWT", got)
 	}
 	if calls != 2 {
 		t.Fatalf("readCookie calls = %d want 2", calls)

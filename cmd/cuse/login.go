@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -428,6 +431,40 @@ func isRejectedLoginCookie(value string, reject []string) bool {
 	for _, r := range reject {
 		if r == token {
 			return true
+		}
+	}
+	return sessionTokenExpired(token)
+}
+
+// sessionTokenExpired reports whether token is a JWT whose exp claim is in
+// the past. The WorkOS session JWT lives about an hour; a copy harvested
+// from the browser profile after that hour cannot authenticate even though
+// the browser session itself may still be alive (the next page load
+// rotates it). Non-JWT values return false and let the server decide.
+func sessionTokenExpired(token string) bool {
+	if unescaped, err := url.PathUnescape(token); err == nil {
+		token = unescaped
+	}
+	for _, part := range strings.Split(token, ":") {
+		segments := strings.Split(part, ".")
+		if len(segments) != 3 {
+			continue
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(segments[1])
+		if err != nil {
+			payload, err = base64.URLEncoding.DecodeString(segments[1])
+			if err != nil {
+				continue
+			}
+		}
+		var claims struct {
+			Exp int64 `json:"exp"`
+		}
+		if err := json.Unmarshal(payload, &claims); err != nil {
+			continue
+		}
+		if claims.Exp > 0 {
+			return claims.Exp <= time.Now().Unix()
 		}
 	}
 	return false

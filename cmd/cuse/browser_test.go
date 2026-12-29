@@ -227,17 +227,26 @@ func TestQueryFirefoxCookieDB(t *testing.T) {
 }
 
 func TestSnapshotFirefoxCookieDB(t *testing.T) {
-	fn := func(withSidecars bool) (bool, error) {
+	fn := func(layout string) (string, error) {
 		dir, err := os.MkdirTemp("", "cuse-cookies-*")
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		defer os.RemoveAll(dir)
 
 		dbPath := filepath.Join(dir, "cookies.sqlite")
 		db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
 		if err != nil {
-			return false, err
+			return "", err
+		}
+
+		initial := "session-token-value"
+		if layout == "wal" {
+			initial = "stale-token"
+			if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+				db.Close()
+				return "", err
+			}
 		}
 		if _, err := db.Exec(`CREATE TABLE moz_cookies (
 			id INTEGER PRIMARY KEY,
@@ -247,61 +256,66 @@ func TestSnapshotFirefoxCookieDB(t *testing.T) {
 			path TEXT
 		)`); err != nil {
 			db.Close()
-			return false, err
+			return "", err
 		}
 		if _, err := db.Exec(
 			`INSERT INTO moz_cookies (name, value, host, path) VALUES (?, ?, ?, ?)`,
-			cookieName, "session-token-value", ".cursor.com", "/",
+			cookieName, initial, ".cursor.com", "/",
 		); err != nil {
 			db.Close()
-			return false, err
-		}
-		if err := db.Close(); err != nil {
-			return false, err
+			return "", err
 		}
 
-		if withSidecars {
-			if err := os.WriteFile(dbPath+"-wal", []byte("wal"), 0o600); err != nil {
-				return false, err
+		if layout == "wal" {
+			// Checkpoint the stale token into the main file, then update it
+			// so the fresh value exists only in the WAL. Keep the database
+			// open: closing the last connection would checkpoint the WAL
+			// and hide the bug this case guards against.
+			if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+				db.Close()
+				return "", err
 			}
-			if err := os.WriteFile(dbPath+"-shm", []byte("shm"), 0o600); err != nil {
-				return false, err
+			if _, err := db.Exec(
+				`UPDATE moz_cookies SET value = ? WHERE name = ?`,
+				"session-token-value", cookieName,
+			); err != nil {
+				db.Close()
+				return "", err
 			}
+		} else if err := db.Close(); err != nil {
+			return "", err
 		}
+		defer func() {
+			if layout == "wal" {
+				db.Close()
+			}
+		}()
 
 		tmpPath, cleanup, err := snapshotFirefoxCookieDB(dbPath)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		defer cleanup()
 
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			wantExists := suffix == "" || withSidecars
-			_, err := os.Stat(tmpPath + suffix)
-			switch {
-			case wantExists && err != nil:
-				return false, fmt.Errorf("expected snapshot file %q", tmpPath+suffix)
-			case !wantExists && err == nil:
-				return false, fmt.Errorf("unexpected snapshot file %q", tmpPath+suffix)
-			case !wantExists && !os.IsNotExist(err):
-				return false, err
+		if layout == "wal" {
+			if _, err := os.Stat(tmpPath + "-wal"); err != nil {
+				return "", fmt.Errorf("expected snapshot WAL file %q: %w", tmpPath+"-wal", err)
+			}
+			if _, err := os.Stat(tmpPath + "-shm"); !os.IsNotExist(err) {
+				return "", fmt.Errorf("snapshot must not copy the -shm index")
 			}
 		}
 
-		got, err := queryFirefoxCookieDB(tmpPath, true)
-		if err != nil {
-			return false, err
-		}
-		return got == "session-token-value", nil
+		return queryFirefoxCookieDB(tmpPath, true)
 	}
-	cases := trial.Cases[bool, bool]{
-		"copies main database only": {
-			Input:    false,
-			Expected: true,
+	cases := trial.Cases[string, string]{
+		"reads checkpointed token": {
+			Input:    "main",
+			Expected: "session-token-value",
 		},
-		"copies wal and shm sidecars": {
-			Input:    true,
-			Expected: true,
+		"replays WAL token": {
+			Input:    "wal",
+			Expected: "session-token-value",
 		},
 	}
 	trial.New(fn, cases).SubTest(t)
